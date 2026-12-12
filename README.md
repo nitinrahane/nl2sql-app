@@ -1,55 +1,43 @@
-# NL2SQL App - AI Powered Database Explorer
+# DataLens AI
 
-An enterprise-grade application that allows users to query databases using natural language. It generates optimized SQL, executes queries, provides data visualizations, and maintains a history of interactions.
+Natural-language database explorer. Claude discovers schema, generates read-only SQL, executes it with self-healing retries, and returns insights plus charts.
 
-## 🚀 Features
+## Features
 
-- **Natural Language to SQL**: Powered by Anthropic's Claude 3.5 Sonnet to generate accurate SQL queries.
-- **Dynamic Database Connections**: Support for SQL Server, PostgreSQL, and MySQL.
-- **Smart Visualizations**: Automatically recommends and renders charts (Line, Bar, Pie) based on query results.
-- **Query History**: Track and manage previous queries and their results.
-- **Security First**: Encrypted connection strings and SQL validation.
-- **Professional UI**: Modern, responsive dashboard built with React, Tailwind CSS, and Shadcn UI.
+- **Agentic NL→SQL**: `POST /api/Agent/ask` runs a Claude tool-use loop (`discover_schema` → `execute_sql` → `present_results`)
+- **Classic endpoints**: `/api/Query/generate`, `/execute`, `/suggest` still work
+- **Multi-DB targets**: SQL Server, PostgreSQL, MySQL (user-supplied connection strings)
+- **Schema explorer + charts** in the React UI
+- **SQL validation**: blocks non-SELECT / dangerous keywords before execution
 
-## 🛠 Tech Stack
+## Tech stack
+
+| Layer | Stack |
+|-------|--------|
+| API | .NET 10, Serilog, Swagger |
+| Domain | Core interfaces + Infrastructure (Dapper, EF InMemory for app metadata, Claude HTTP) |
+| UI | React 19, Vite, Tailwind, Recharts, TanStack Query |
+
+## Prerequisites
+
+- .NET 10 SDK
+- Node.js 18+
+- Anthropic API key (`Anthropic__ApiKey`)
+- A target database (PostgreSQL recommended for local demos)
+
+## Setup
 
 ### Backend
 
-- **Framework**: .NET 10 Web API
-- **ORM**: Entity Framework Core
-- **AI Integration**: Claude 3.5 Sonnet (Anthropic API)
-- **Logging**: Serilog
-- **Authentication**: JWT Ready
-
-### Frontend
-
-- **Framework**: React 18 (TypeScript)
-- **Build Tool**: Vite
-- **Styling**: Tailwind CSS
-- **Components**: Shadcn UI & Lucide Icons
-- **State Management**: React Hooks & Axios
-
-## 📋 Prerequisites
-
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- [Node.js (v18+)](https://nodejs.org/)
-- [PostgreSQL](https://www.postgresql.org/) (or any supported DB for the application storage)
-- Anthropic API Key
-
-## 🛠 Setup & Installation
-
-### 1. Backend Setup
-
 ```bash
 cd Api
-# Copy and update appsettings.json with your settings
-# dotnet restore
-# dotnet run
+Anthropic__ApiKey="$ANTHROPIC_API_KEY" ASPNETCORE_ENVIRONMENT=Development \
+  dotnet run --launch-profile http
 ```
 
-*Note: Ensure you set your `Anthropic:ApiKey` in `appsettings.json`.*
+API listens on `http://localhost:5001`. App config/history uses **EF Core InMemory** and resets when the process stops.
 
-### 2. Frontend Setup
+### Frontend
 
 ```bash
 cd client
@@ -57,13 +45,25 @@ npm install
 npm run dev
 ```
 
-The client will be running at `http://localhost:5173`.
+UI: `http://localhost:5173` (calls `http://localhost:5001/api`).
 
-## 🔒 Security Note
+### Local demo Postgres
 
-- **No Secrets**: API keys and sensitive connection strings are scrubbed or encrypted.
-- **Validation**: Generated SQL is validated against a schema before execution.
+```bash
+sudo service postgresql start
+# Example connection string used in Cloud demos:
+# Host=127.0.0.1;Port=5432;Database=datalens_demo;Username=datalens;Password=datalens
+```
 
-## 📄 License
+Register that connection in **Settings**, then ask questions on the home page.
+
+## Security notes
+
+- Set `Anthropic__ApiKey` via environment or secrets — empty values fail at startup
+- Generated SQL is validated as read-only before execution
+- Connection strings are encrypted at rest in the in-memory store; list APIs still return decrypted values for the UI
+- Rate limit: 120 requests/minute/IP (health + swagger excluded)
+
+## License
 
 MIT

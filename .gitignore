@@ -16,6 +16,7 @@ dist-ssr
 
 # Logs
 *.log
+Api/logs/
 
 # OS
 .DS_Store
