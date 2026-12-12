@@ -9,21 +9,35 @@ public static class RateLimitingExtensions
     {
         services.AddRateLimiter(options =>
         {
+            // UI polls configs/history/suggestions and agent loops make many calls;
+            // 10/min caused 429 storms in earlier Cloud runs.
             options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
-                RateLimitPartition.GetFixedWindowLimiter(
+            {
+                var path = httpContext.Request.Path.Value ?? string.Empty;
+                if (path.StartsWith("/api/Health", StringComparison.OrdinalIgnoreCase) ||
+                    path.StartsWith("/swagger", StringComparison.OrdinalIgnoreCase))
+                {
+                    return RateLimitPartition.GetNoLimiter("health");
+                }
+
+                return RateLimitPartition.GetFixedWindowLimiter(
                     partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-                    factory: partition => new FixedWindowRateLimiterOptions
+                    factory: _ => new FixedWindowRateLimiterOptions
                     {
                         AutoReplenishment = true,
-                        PermitLimit = 10,
-                        QueueLimit = 0,
+                        PermitLimit = 120,
+                        QueueLimit = 20,
+                        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
                         Window = TimeSpan.FromMinutes(1)
-                    }));
+                    });
+            });
 
+            options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
             options.OnRejected = async (context, token) =>
             {
-                context.HttpContext.Response.StatusCode = 429;
-                await context.HttpContext.Response.WriteAsync("Too many requests. Please try again later.", token);
+                context.HttpContext.Response.Headers.RetryAfter = "60";
+                await context.HttpContext.Response.WriteAsync(
+                    "Too many requests. Please try again in a minute.", token);
             };
         });
 

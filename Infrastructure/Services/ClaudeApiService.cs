@@ -14,9 +14,10 @@ public class ClaudeApiService : IAIService
 {
     private readonly HttpClient _httpClient;
     private readonly string _apiKey;
+    private readonly string _model;
     private readonly ILogger<ClaudeApiService> _logger;
     private const string AnthropicApiUrl = "https://api.anthropic.com/v1/messages";
-    private const string DefaultModel = "claude-sonnet-4-20250514";
+    private const string FallbackModel = "claude-sonnet-5-5";
     private const int MaxRetries = 2;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -29,7 +30,17 @@ public class ClaudeApiService : IAIService
     {
         _httpClient = httpClient;
         _logger = logger;
-        _apiKey = configuration["Anthropic:ApiKey"] ?? throw new ArgumentNullException("Anthropic:ApiKey configuration is missing");
+        _apiKey = configuration["Anthropic:ApiKey"]?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(_apiKey))
+        {
+            throw new InvalidOperationException(
+                "Anthropic:ApiKey is missing. Set Anthropic__ApiKey (or Anthropic:ApiKey) before starting the API.");
+        }
+
+        _model = string.IsNullOrWhiteSpace(configuration["Anthropic:Model"])
+            ? FallbackModel
+            : configuration["Anthropic:Model"]!.Trim();
+
         _httpClient.DefaultRequestHeaders.Add("x-api-key", _apiKey);
         _httpClient.DefaultRequestHeaders.Add("anthropic-version", "2023-06-01");
     }
@@ -46,7 +57,7 @@ public class ClaudeApiService : IAIService
 
         var requestBody = new
         {
-            model = DefaultModel,
+            model = _model,
             max_tokens = 2048,
             system = systemPrompt,
             messages = new object[]
@@ -79,7 +90,7 @@ Return ONLY a JSON array of strings, no other text:
 
         var requestBody = new
         {
-            model = DefaultModel,
+            model = _model,
             max_tokens = 512,
             system = systemPrompt,
             messages = new object[]

@@ -15,6 +15,7 @@ public class AgentOrchestrator : IAgentService
 {
     private readonly HttpClient _httpClient;
     private readonly string _apiKey;
+    private readonly string _model;
     private readonly ILogger<AgentOrchestrator> _logger;
     private readonly ISchemaService _schemaService;
     private readonly ISqlValidationService _validationService;
@@ -23,7 +24,7 @@ public class AgentOrchestrator : IAgentService
     private readonly IQueryHistoryService _historyService;
 
     private const string AnthropicApiUrl = "https://api.anthropic.com/v1/messages";
-    private const string Model = "claude-sonnet-4-20250514";
+    private const string FallbackModel = "claude-sonnet-5-5";
     private const int MaxLoopIterations = 10;
 
     private class AgentContext
@@ -60,7 +61,17 @@ public class AgentOrchestrator : IAgentService
         _executionService = executionService;
         _configService = configService;
         _historyService = historyService;
-        _apiKey = configuration["Anthropic:ApiKey"] ?? throw new ArgumentNullException("Anthropic:ApiKey is required");
+        _apiKey = configuration["Anthropic:ApiKey"]?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(_apiKey))
+        {
+            throw new InvalidOperationException(
+                "Anthropic:ApiKey is missing. Set Anthropic__ApiKey (or Anthropic:ApiKey) before starting the API.");
+        }
+
+        _model = string.IsNullOrWhiteSpace(configuration["Anthropic:Model"])
+            ? FallbackModel
+            : configuration["Anthropic:Model"]!.Trim();
+
         _httpClient.DefaultRequestHeaders.TryAddWithoutValidation("x-api-key", _apiKey);
         _httpClient.DefaultRequestHeaders.TryAddWithoutValidation("anthropic-version", "2023-06-01");
     }
@@ -365,7 +376,7 @@ public class AgentOrchestrator : IAgentService
     {
         var requestBody = new
         {
-            model = Model,
+            model = _model,
             max_tokens = 8192,
             system = systemPrompt,
             tools,

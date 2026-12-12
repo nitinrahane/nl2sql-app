@@ -58,7 +58,13 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-app.UseHttpsRedirection();
+// Skip HTTPS redirect in Development — Cloud and `dotnet run --launch-profile http`
+// are HTTP-only and otherwise log "Failed to determine the https port for redirect".
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHttpsRedirection();
+}
+
 app.UseCors("AllowReactApp");
 app.UseRateLimiter();
 app.MapControllers();

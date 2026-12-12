@@ -37,11 +37,15 @@ The endpoint is `POST /api/Agent/ask` with body `{ "question": "...", "databaseC
 
 ### Non-obvious caveats
 
-- The `Anthropic__ApiKey` environment variable must be set when starting the backend. It maps to `Anthropic:ApiKey` in .NET configuration. Without it, the agent endpoint returns an auth error.
+- The `Anthropic__ApiKey` environment variable must be set when starting the backend. It maps to `Anthropic:ApiKey` in .NET configuration. An empty/missing key fails DI at startup (not mid-request).
+- Optional `Anthropic__Model` / `Anthropic:Model` overrides the Claude model (default `claude-sonnet-5-5`). Older IDs like `claude-sonnet-4-20250514` are retired.
 - The app uses **EF Core InMemory database** for its own config/history storage — data resets on backend restart.
 - The frontend hardcodes the API base URL to `http://localhost:5001/api` in `client/src/services/api.ts`.
 - The `Pomelo.EntityFrameworkCore.MySql` package emits NU1608 warnings (harmless, pre-existing).
 - Agent calls take 15-30 seconds because the orchestrator makes multiple Claude API round-trips (discover_schema → execute_sql → present_results). The frontend timeout is set to 120s.
 - `.NET 10 SDK` is a system dependency installed via `sudo apt-get install -y dotnet-sdk-10.0`.
 - The `QueryController.suggest` endpoint expects an `AiQueryRequest` body (with `databaseConfigId`) not a raw int.
+- Global rate limit is **120 req/min/IP** (was 10; that caused 429 storms). `/api/Health` and `/swagger` are excluded.
 - To test end-to-end locally, install PostgreSQL (`sudo apt-get install -y postgresql`), start it (`sudo service postgresql start`), create a test database, and register it via the Connections page or API.
+- Demo DB used in Cloud verification: `Host=127.0.0.1;Port=5432;Database=datalens_demo;Username=datalens;Password=datalens` (sample ecommerce tables).
+
