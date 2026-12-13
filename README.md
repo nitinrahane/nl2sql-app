@@ -25,6 +25,23 @@ Natural-language database explorer. Claude discovers schema, generates read-only
 - Anthropic API key (`Anthropic__ApiKey`)
 - A target database (PostgreSQL recommended for local demos)
 
+## Quick local demo
+
+```bash
+git pull origin main
+export ANTHROPIC_API_KEY='sk-ant-...'   # same key as Cursor Cloud secret ANTHROPIC_API_KEY
+./scripts/run-local-demo.sh
+```
+
+Opens API on `:5001` and UI on `:5173`, frees those ports first (stops a portfolio Vite if it was bound there), seeds Postgres `datalens_demo` when possible, and registers **Demo Postgres** in the API.
+
+If your portfolio still appears, use a free UI port:
+
+```bash
+UI_PORT=5174 ./scripts/run-local-demo.sh
+# then open http://localhost:5174
+```
+
 ## Setup
 
 ### Backend
