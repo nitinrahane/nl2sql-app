@@ -32,6 +32,12 @@ public class SqlValidationService : ISqlValidationService
             }
         }
 
+        if (query.Contains(';') || query.Contains("--") || query.Contains("/*"))
+        {
+            errorMessage = "Query must be a single SELECT statement without comments.";
+            return false;
+        }
+
         // 2. Lightweight validation - focus on security, not perfect syntax
         return ValidateSecure(query, out errorMessage);
     }
@@ -57,7 +63,11 @@ public class SqlValidationService : ISqlValidationService
             @"\bxp_cmdshell\b",      // SQL Server command execution
             @"\bsp_executesql\b",    // Dynamic SQL execution
             @"\bOPENROWSET\b",       // SQL Server external data access
-            @"\bOPENQUERY\b"         // SQL Server linked server query
+            @"\bOPENQUERY\b",        // SQL Server linked server query
+            @"\bpg_read_file\b",
+            @"\bpg_ls_dir\b",
+            @"\bCOPY\b",
+            @"\bINTO\s+"
         };
         
         foreach (var pattern in forbiddenPatterns)

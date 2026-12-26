@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
-import { api, type AgentResponse, type AgentStep as AgentStepType } from '../services/api';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { api, CHART_TYPES, type AgentResponse, type AgentStep as AgentStepType, type ChartType } from '../services/api';
 import { ResultsTable } from '../components/ResultsTable';
 import { ChartViewer } from '../components/ChartViewer';
 import { SchemaExplorer } from '../components/SchemaExplorer';
@@ -8,7 +8,7 @@ import {
     Send, Loader2, Sparkles, Table as TableIcon, BarChart3, Code2,
     Copy, Check, AlertCircle, Database, ChevronDown, Lightbulb,
     PanelRightOpen, PanelRightClose, Clock, Trash2, CheckCircle2,
-    XCircle, Shield, ChevronRight, Zap, Brain, Search
+    XCircle, Shield, ChevronRight, Zap, Brain, Search, RefreshCw
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 
@@ -32,6 +32,8 @@ export function HomePage() {
     const messagesEndRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const dropdownRef = useRef<HTMLDivElement>(null);
+    const queryClient = useQueryClient();
+    const [refreshing, setRefreshing] = useState(false);
 
     const { data: configs } = useQuery({
         queryKey: ['configs'],
@@ -47,9 +49,9 @@ export function HomePage() {
         staleTime: 5 * 60 * 1000,
     });
 
-    const { data: history } = useQuery({
-        queryKey: ['queryHistory'],
-        queryFn: () => api.getHistory(20),
+    const { data: audit } = useQuery({
+        queryKey: ['audit'],
+        queryFn: () => api.getAudit(8),
     });
 
     useEffect(() => {
@@ -79,11 +81,14 @@ export function HomePage() {
             setMessages(prev => prev.map(m =>
                 m.isLoading ? { ...m, agentResponse: data, isLoading: false } : m
             ));
+            queryClient.invalidateQueries({ queryKey: ['budget'] });
+            queryClient.invalidateQueries({ queryKey: ['audit'] });
         },
         onError: (error: Error) => {
             setMessages(prev => prev.map(m =>
                 m.isLoading ? { ...m, error: error.message, isLoading: false } : m
             ));
+            queryClient.invalidateQueries({ queryKey: ['budget'] });
         }
     });
 
@@ -113,6 +118,19 @@ export function HomePage() {
         navigator.clipboard.writeText(text);
         setCopiedId(id);
         setTimeout(() => setCopiedId(null), 2000);
+    };
+
+    const handleRefresh = async () => {
+        if (!selectedConfigId) return;
+        setRefreshing(true);
+        try {
+            await api.refreshSession(selectedConfigId);
+            setMessages([]);
+            await queryClient.invalidateQueries({ queryKey: ['schema', selectedConfigId] });
+            await queryClient.invalidateQueries({ queryKey: ['suggestions', selectedConfigId] });
+        } finally {
+            setRefreshing(false);
+        }
     };
 
     return (
@@ -174,6 +192,15 @@ export function HomePage() {
                                 <Trash2 className="h-3 w-3" /> Clear
                             </button>
                         )}
+                        {selectedConfigId && (
+                            <button
+                                onClick={handleRefresh}
+                                disabled={refreshing}
+                                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-md transition-colors disabled:opacity-50"
+                            >
+                                <RefreshCw className={cn("h-3 w-3", refreshing && "animate-spin")} /> Refresh context
+                            </button>
+                        )}
                     </div>
                     <div className="flex items-center gap-2">
                         <div className="flex items-center gap-1 px-2 py-1 bg-brand-50 text-brand-700 rounded-md text-[10px] font-semibold uppercase tracking-wider">
@@ -197,11 +224,17 @@ export function HomePage() {
                 {/* Messages */}
                 <div className="flex-1 overflow-y-auto scrollbar-thin">
                     {messages.length === 0 ? (
-                        <EmptyState suggestions={suggestions} history={history} onSelect={handleSubmit} hasDb={!!selectedConfigId} />
+                        <EmptyState suggestions={suggestions} audit={audit} onSelect={handleSubmit} hasDb={!!selectedConfigId} />
                     ) : (
                         <div className="max-w-4xl mx-auto py-6 px-4 space-y-1">
                             {messages.map(msg => (
-                                <AgentMessage key={msg.id} message={msg} copiedId={copiedId} onCopy={handleCopy} />
+                                <AgentMessage
+                                    key={msg.id}
+                                    message={msg}
+                                    copiedId={copiedId}
+                                    onCopy={handleCopy}
+                                    databaseConfigId={selectedConfigId}
+                                />
                             ))}
                             <div ref={messagesEndRef} />
                         </div>
@@ -253,9 +286,9 @@ export function HomePage() {
 }
 
 /* ---------- Empty State ---------- */
-function EmptyState({ suggestions, history, onSelect, hasDb }: {
+function EmptyState({ suggestions, audit, onSelect, hasDb }: {
     suggestions?: string[];
-    history?: { naturalLanguageQuery: string; executedAt: string }[];
+    audit?: { action: string; outcome: string; createdAt: string; rowCount: number }[];
     onSelect: (s: string) => void;
     hasDb: boolean;
 }) {
@@ -301,17 +334,19 @@ function EmptyState({ suggestions, history, onSelect, hasDb }: {
                         </div>
                     </div>
                 )}
-                {hasDb && (!suggestions || suggestions.length === 0) && history && history.length > 0 && (
-                    <div className="text-left">
+                {hasDb && audit && audit.length > 0 && (
+                    <div className="text-left mt-6">
                         <div className="flex items-center gap-1.5 mb-3 text-xs font-medium text-gray-500 uppercase tracking-wider">
-                            <Clock className="h-3.5 w-3.5" /> Recent Queries
+                            <Clock className="h-3.5 w-3.5" /> Recent activity
                         </div>
                         <div className="space-y-2">
-                            {history.slice(0, 5).map((h, i) => (
-                                <button key={i} onClick={() => onSelect(h.naturalLanguageQuery)}
-                                    className="w-full text-left p-3 text-sm bg-white border border-gray-200 rounded-lg hover:border-brand-300 hover:bg-brand-50 transition-all">
-                                    <span className="text-gray-700">{h.naturalLanguageQuery}</span>
-                                </button>
+                            {audit.slice(0, 5).map((item, i) => (
+                                <div key={i} className="w-full text-left p-3 text-sm bg-white border border-gray-200 rounded-lg">
+                                    <div className="text-gray-700">{item.action} · {item.outcome}</div>
+                                    <div className="text-[11px] text-gray-400 mt-0.5">
+                                        {item.rowCount} row(s) · {new Date(item.createdAt).toLocaleString()}
+                                    </div>
+                                </div>
                             ))}
                         </div>
                     </div>
@@ -322,13 +357,21 @@ function EmptyState({ suggestions, history, onSelect, hasDb }: {
 }
 
 /* ---------- Agent Message Bubble ---------- */
-function AgentMessage({ message, copiedId, onCopy }: {
+function AgentMessage({ message, copiedId, onCopy, databaseConfigId }: {
     message: ChatMessage;
     copiedId: string | null;
     onCopy: (text: string, id: string) => void;
+    databaseConfigId: number | null;
 }) {
     const [showSteps, setShowSteps] = useState(false);
     const [showMeta, setShowMeta] = useState(false);
+    const recommended = message.agentResponse?.visualization?.chartType;
+    const initialChart = CHART_TYPES.find(type => type.toLowerCase() === (recommended || 'Table').toLowerCase()) ?? 'Table';
+    const [chartType, setChartType] = useState<ChartType>(initialChart);
+
+    useEffect(() => {
+        setChartType(initialChart);
+    }, [initialChart]);
 
     if (message.type === 'user') {
         return (
@@ -458,16 +501,40 @@ function AgentMessage({ message, copiedId, onCopy }: {
                     </div>
                 )}
 
-                {/* Chart — shown automatically when agent recommends a visualization */}
-                {resp.results && resp.results.rowCount > 0 && hasChartVisualization(resp) && (
+                {resp.results && resp.results.rowCount > 0 && (
                     <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm">
-                        <div className="flex items-center gap-2 px-4 py-2.5 border-b border-gray-100 bg-gray-50/50 text-xs text-gray-500">
-                            <BarChart3 className="h-3.5 w-3.5 text-brand-500" />
-                            <span className="font-medium text-gray-700">{resp.visualization?.title || 'Visualization'}</span>
+                        <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-gray-100 bg-gray-50/50 text-xs text-gray-500">
+                            <div className="flex items-center gap-2">
+                                <BarChart3 className="h-3.5 w-3.5 text-brand-500" />
+                                <span className="font-medium text-gray-700">{resp.visualization?.title || 'Visualization'}</span>
+                            </div>
+                            <div className="flex flex-wrap gap-1 justify-end">
+                                {CHART_TYPES.map(type => (
+                                    <button
+                                        key={type}
+                                        onClick={() => {
+                                            setChartType(type);
+                                            if (databaseConfigId) {
+                                                api.recordChartFeedback(databaseConfigId, type).catch(() => undefined);
+                                            }
+                                        }}
+                                        className={cn(
+                                            "px-2 py-0.5 rounded-md border",
+                                            chartType === type
+                                                ? "border-brand-300 bg-brand-50 text-brand-700"
+                                                : "border-gray-200 text-gray-500 hover:bg-gray-50"
+                                        )}
+                                    >
+                                        {type}
+                                    </button>
+                                ))}
+                            </div>
                         </div>
-                        <div className="p-4">
-                            <ChartViewer result={resp.results} recommendation={resp.visualization} />
-                        </div>
+                        {chartType !== 'Table' && (
+                            <div className="p-4">
+                                <ChartViewer result={resp.results} recommendation={resp.visualization} chartType={chartType} />
+                            </div>
+                        )}
                     </div>
                 )}
 
@@ -479,7 +546,7 @@ function AgentMessage({ message, copiedId, onCopy }: {
                                 <TableIcon className="h-3.5 w-3.5 inline mr-1 -mt-0.5 text-gray-400" />
                                 <span className="font-semibold text-gray-700">{resp.results.rowCount.toLocaleString()}</span> rows
                                 {resp.results.isTruncated && (
-                                    <span className="text-amber-600 ml-1">(truncated from {resp.results.totalRowCount.toLocaleString()})</span>
+                                    <span className="text-amber-600 ml-1">(showing the first {resp.results.rowCount.toLocaleString()} rows)</span>
                                 )}
                                 <span className="mx-1.5">·</span>
                                 <span>{resp.results.executionTimeMs}ms</span>
@@ -545,20 +612,6 @@ function AgentMessage({ message, copiedId, onCopy }: {
 }
 
 /* ---------- Helpers ---------- */
-function hasChartVisualization(resp: AgentResponse): boolean {
-    const viz = resp.visualization;
-    if (!viz || !viz.chartType || viz.chartType === 'Table') return false;
-    if (!viz.xAxisColumn) return false;
-    const yCols = normalizeYAxisColumns(viz.yAxisColumns);
-    return yCols.length > 0;
-}
-
-function normalizeYAxisColumns(val: unknown): string[] {
-    if (Array.isArray(val)) return val.filter((s): s is string => typeof s === 'string' && s !== '');
-    if (typeof val === 'string' && val !== '') return [val];
-    return [];
-}
-
 /* ---------- Step Line ---------- */
 function StepLine({ step }: { step: AgentStepType }) {
     const iconMap: Record<string, typeof CheckCircle2> = {

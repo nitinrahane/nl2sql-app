@@ -4,9 +4,9 @@ namespace Nl2Sql.Core.Interfaces;
 
 public interface IDatabaseConfigService
 {
-    Task<IEnumerable<DatabaseConfig>> GetAllConfigsAsync();
-    Task<DatabaseConfig?> GetConfigByIdAsync(int id);
-    Task<DatabaseConfig> CreateConfigAsync(DatabaseConfig config);
-    Task UpdateConfigAsync(DatabaseConfig config);
-    Task DeleteConfigAsync(int id);
+    Task<IEnumerable<DatabaseConfig>> GetAllConfigsAsync(string userId);
+    Task<DatabaseConfig?> GetConfigByIdAsync(string userId, int id);
+    Task<DatabaseConfig> CreateConfigAsync(string userId, DatabaseConfig config);
+    Task UpdateConfigAsync(string userId, DatabaseConfig config);
+    Task DeleteConfigAsync(string userId, int id);
 }

@@ -49,11 +49,11 @@ public class SchemaService : ISchemaService
         _logger = logger;
     }
 
-    public async Task<SchemaInfo> GetSchemaInfoAsync(DatabaseConfig config)
+    public async Task<SchemaInfo> GetSchemaInfoAsync(DatabaseConfig config, bool refresh = false)
     {
-        string cacheKey = $"schema_{config.Id}";
-        
-        if (_cache.TryGetValue(cacheKey, out SchemaInfo? cachedSchema) && cachedSchema != null)
+        string cacheKey = $"schema_{config.UserId}_{config.Id}";
+
+        if (!refresh && _cache.TryGetValue(cacheKey, out SchemaInfo? cachedSchema) && cachedSchema != null)
         {
             return cachedSchema;
         }
@@ -124,6 +124,11 @@ public class SchemaService : ISchemaService
         schemaInfo.TotalTableCount = schemaInfo.Tables.Count;
         _cache.Set(cacheKey, schemaInfo, CacheDuration);
         return schemaInfo;
+    }
+
+    public void Invalidate(string userId, int configId)
+    {
+        _cache.Remove($"schema_{userId}_{configId}");
     }
 
     private string GetTableQuery(DatabaseType type)

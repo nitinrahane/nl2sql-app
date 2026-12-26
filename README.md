@@ -1,45 +1,63 @@
 # DataLens AI
 
-Natural-language database explorer. Claude discovers schema, generates read-only SQL, executes it with self-healing retries, and returns insights plus charts.
+Natural-language database explorer. Claude discovers schema, generates read-only SQL, executes it with retries, and returns insights plus charts. Clerk authenticates every user.
 
 ## Features
 
-- **Agentic NL→SQL**: `POST /api/Agent/ask` runs a Claude tool-use loop (`discover_schema` → `execute_sql` → `present_results`)
-- **Classic endpoints**: `/api/Query/generate`, `/execute`, `/suggest` still work
-- **Multi-DB targets**: SQL Server, PostgreSQL, MySQL (user-supplied connection strings)
-- **Schema explorer + charts** in the React UI
-- **SQL validation**: blocks non-SELECT / dangerous keywords before execution
+- **Clerk authentication**: the React app uses `@clerk/react`; the API validates Clerk JWTs and the `azp` claim
+- **Agentic NL→SQL**: `POST /api/Agent/ask` runs a Claude tool-use loop
+- **Per-user data**: connections and schema snapshots are scoped to the signed-in Clerk user
+- **Session context**: discovered schema is reused until the user refreshes context
+- **Daily token budget**, audit events without questions, SQL text, or result rows
+- **Visualization switcher**: table, KPI, bar, line, area, pie, scatter, heatmap, and 3D
+- **Learning**: chart choices are remembered per user and database
+- **SQL validation**: blocks writes, comments, stacked statements, and file-access functions
+
+## Data retention
+
+The app stores encrypted connection strings, schema snapshots, audit metadata, budget counters, and chart preferences. Query result rows, cell values, and exports are not persisted. The current answer stays in the browser and in-memory session until refresh.
 
 ## Tech stack
 
 | Layer | Stack |
 |-------|--------|
-| API | .NET 10, Serilog, Swagger |
-| Domain | Core interfaces + Infrastructure (Dapper, EF InMemory for app metadata, Claude HTTP) |
-| UI | React 19, Vite, Tailwind, Recharts, TanStack Query |
+| API | .NET 10, Clerk JWT bearer, SQLite, Serilog |
+| Domain | Core interfaces + Infrastructure (Dapper, Claude HTTP) |
+| UI | React 19, Vite, Tailwind, Recharts, Clerk |
 
 ## Prerequisites
 
 - .NET 10 SDK
-- Node.js 18+
-- Anthropic API key (`Anthropic__ApiKey`)
+- Node.js 20+
+- Anthropic API key
+- Clerk application keys
 - A target database (PostgreSQL recommended for local demos)
+
+## Clerk setup
+
+1. Create a Clerk application.
+2. Copy the **Frontend API URL** into `Clerk__Authority` (example: `https://your-app.clerk.accounts.dev`).
+3. Set `Clerk__AuthorizedParties__0` to the UI origin, for example `http://localhost:5173`.
+4. Copy the publishable key into `client/.env` as `VITE_CLERK_PUBLISHABLE_KEY`.
+
+The API refuses to start without Clerk authority and at least one authorized party. There is no anonymous mode.
 
 ## Quick local demo
 
 ```bash
-git pull origin main
-export ANTHROPIC_API_KEY='sk-ant-...'   # same key as Cursor Cloud secret ANTHROPIC_API_KEY
+export ANTHROPIC_API_KEY='sk-ant-...'
+export CLERK_AUTHORITY='https://your-app.clerk.accounts.dev'
+export CLERK_AUTHORIZED_PARTY='http://localhost:5173'
+export VITE_CLERK_PUBLISHABLE_KEY='pk_test_...'
 ./scripts/run-local-demo.sh
 ```
 
-Opens API on `:5001` and UI on `:5173`, frees those ports first (stops a portfolio Vite if it was bound there), and registers **Demo Postgres** in the API. When Postgres is available, the seed step **drops and recreates** the four demo tables in `datalens_demo` only, so any manual rows you added to that demo database are removed. Other databases are left alone. The demo role `datalens` is created without superuser rights, and an existing `datalens` password is not overwritten.
+The script opens the API on `:5001` and the UI on `:5173`. Sign in with Clerk, then add a database connection. The demo script cannot register a connection for you because every API call requires a Clerk session.
 
-If your portfolio still appears, use a free UI port:
+If port 5173 is taken:
 
 ```bash
-UI_PORT=5174 ./scripts/run-local-demo.sh
-# then open http://localhost:5174
+UI_PORT=5174 CLERK_AUTHORIZED_PARTY=http://localhost:5174 ./scripts/run-local-demo.sh
 ```
 
 ## Setup
@@ -48,38 +66,37 @@ UI_PORT=5174 ./scripts/run-local-demo.sh
 
 ```bash
 cd Api
-Anthropic__ApiKey="$ANTHROPIC_API_KEY" ASPNETCORE_ENVIRONMENT=Development \
-  dotnet run --launch-profile http
+Anthropic__ApiKey="$ANTHROPIC_API_KEY" \
+Clerk__Authority="$CLERK_AUTHORITY" \
+Clerk__AuthorizedParties__0="$CLERK_AUTHORIZED_PARTY" \
+ASPNETCORE_ENVIRONMENT=Development \
+dotnet run --launch-profile http
 ```
 
-API listens on `http://localhost:5001`. App config/history uses **EF Core InMemory** and resets when the process stops.
+API: `http://localhost:5001`. App metadata is stored in `Api/datalens.db`.
+
+Outside Development, set `Encryption__Key` (32+ characters) and `Encryption__IV` (16+ characters).
 
 ### Frontend
 
 ```bash
 cd client
+cp .env.example .env
+# put your Clerk publishable key in .env
 npm install
 npm run dev
 ```
 
-UI: `http://localhost:5173` (calls `http://localhost:5001/api`).
-
-### Local demo Postgres
-
-```bash
-sudo service postgresql start
-# Example connection string used in Cloud demos:
-# Host=127.0.0.1;Port=5432;Database=datalens_demo;Username=datalens;Password=datalens
-```
-
-Register that connection in **Settings**, then ask questions on the home page.
+UI: `http://localhost:5173`.
 
 ## Security notes
 
-- Set `Anthropic__ApiKey` via environment or secrets — empty values fail at startup
-- Generated SQL is validated as read-only before execution
-- Connection strings are encrypted at rest in the in-memory store; list APIs still return decrypted values for the UI
-- Rate limit: 120 requests/minute/IP (health + swagger excluded)
+- Every API route except `/api/Health` requires a Clerk bearer token
+- Connection strings are encrypted at rest and never returned to the browser
+- Generated SQL is validated as a single read-only SELECT before execution
+- Audit records store fingerprints, row counts, and token usage, not questions or result data
+- Rate limit: 120 requests/minute/IP (health excluded)
+- Daily token budget defaults to 200,000 tokens per user
 
 ## License
 

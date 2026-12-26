@@ -37,7 +37,7 @@ public class ExceptionHandlingMiddleware
         {
             StatusCode = context.Response.StatusCode,
             Message = "Internal Server Error. Please try again later.",
-            Detailed = exception.Message // In production, you might want to hide this
+            ErrorCode = "internal_error"
         };
 
         var json = JsonSerializer.Serialize(response);

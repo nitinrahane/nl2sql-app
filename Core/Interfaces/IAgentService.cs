@@ -4,5 +4,5 @@ namespace Nl2Sql.Core.Interfaces;
 
 public interface IAgentService
 {
-    Task<AgentResponse> AskAsync(string question, int databaseConfigId);
+    Task<AgentResponse> AskAsync(string userId, string question, int databaseConfigId);
 }

@@ -20,6 +20,7 @@ public class AgentResponse
     public List<AgentStep> Steps { get; set; } = new();
     public AgentMetadata Metadata { get; set; } = new();
     public string? Error { get; set; }
+    public string? ErrorCode { get; set; }
 }
 
 public class AgentStep
@@ -37,4 +38,26 @@ public class AgentMetadata
     public int TablesDiscovered { get; set; }
     public long TotalDurationMs { get; set; }
     public int ToolCallCount { get; set; }
+    public int InputTokens { get; set; }
+    public int OutputTokens { get; set; }
+    public bool SchemaReused { get; set; }
+    public int TokensRemainingToday { get; set; }
+}
+
+public class SessionRefreshRequest
+{
+    public int DatabaseConfigId { get; set; }
+}
+
+public class LearningFeedbackRequest
+{
+    public int DatabaseConfigId { get; set; }
+    public string ChosenChartType { get; set; } = "Table";
+}
+
+public class BudgetStatus
+{
+    public int DailyLimit { get; set; }
+    public int UsedToday { get; set; }
+    public int RemainingToday { get; set; }
 }

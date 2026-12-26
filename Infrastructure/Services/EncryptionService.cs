@@ -12,13 +12,31 @@ public class EncryptionService : IEncryptionService
 
     public EncryptionService(IConfiguration configuration)
     {
-        // In a real enterprise app, these should be stored in a secure vault (e.g., Azure Key Vault)
-        // For this implementation, we use a key from configuration or a fallback for demo purposes.
-        var keyString = configuration["Encryption:Key"] ?? "EnterpriseGradeKey123456789012345"; // 32 chars for AES-256
-        var ivString = configuration["Encryption:IV"] ?? "EnterpriseIV1234"; // 16 chars for AES
+        var keyString = configuration["Encryption:Key"];
+        var ivString = configuration["Encryption:IV"];
+        var allowDevFallback = string.Equals(
+            configuration["ASPNETCORE_ENVIRONMENT"] ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT"),
+            "Development",
+            StringComparison.OrdinalIgnoreCase);
 
-        _key = Encoding.UTF8.GetBytes(keyString.Substring(0, 32));
-        _iv = Encoding.UTF8.GetBytes(ivString.Substring(0, 16));
+        if (string.IsNullOrWhiteSpace(keyString) || string.IsNullOrWhiteSpace(ivString))
+        {
+            if (!allowDevFallback)
+            {
+                throw new InvalidOperationException("Encryption:Key and Encryption:IV must be configured.");
+            }
+
+            keyString = "EnterpriseGradeKey123456789012345";
+            ivString = "EnterpriseIV1234";
+        }
+
+        if (keyString.Length < 32 || ivString.Length < 16)
+        {
+            throw new InvalidOperationException("Encryption:Key must be at least 32 characters and Encryption:IV at least 16.");
+        }
+
+        _key = Encoding.UTF8.GetBytes(keyString[..32]);
+        _iv = Encoding.UTF8.GetBytes(ivString[..16]);
     }
 
     public string Encrypt(string plainText)

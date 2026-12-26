@@ -1,10 +1,17 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using Nl2Sql.Api.Auth;
 using Nl2Sql.Api.Middleware;
+using Nl2Sql.Core.Interfaces;
+using Nl2Sql.Infrastructure.Data;
+using Nl2Sql.Infrastructure.Services;
 using Serilog;
+using System.Security.Claims;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Configure Serilog
 Log.Logger = new LoggerConfiguration()
     .ReadFrom.Configuration(builder.Configuration)
     .Enrich.FromLogContext()
@@ -14,43 +21,99 @@ Log.Logger = new LoggerConfiguration()
 
 builder.Host.UseSerilog();
 
+var clerkAuthority = builder.Configuration["Clerk:Authority"]?.Trim();
+var authorizedParties = builder.Configuration.GetSection("Clerk:AuthorizedParties").Get<string[]>()
+    ?? Array.Empty<string>();
+authorizedParties = authorizedParties.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p.Trim()).ToArray();
+
+if (string.IsNullOrWhiteSpace(clerkAuthority) || authorizedParties.Length == 0)
+{
+    throw new InvalidOperationException(
+        "Clerk:Authority and Clerk:AuthorizedParties must be configured. Authentication cannot be disabled.");
+}
+
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddMemoryCache();
-
-// Add Infrastructure Services
+builder.Services.AddHttpContextAccessor();
 builder.Services.AddRateLimiting();
+
+var corsOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+    ?? authorizedParties;
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("AllowReactApp",
-        builder => builder
-            .SetIsOriginAllowed(origin => true) // Allow any origin for development
-            .AllowAnyMethod()
-            .AllowAnyHeader()
-            .AllowCredentials());
+    options.AddPolicy("AllowReactApp", policy => policy
+        .WithOrigins(corsOrigins)
+        .AllowAnyMethod()
+        .AllowAnyHeader()
+        .AllowCredentials());
 });
 
-builder.Services.AddScoped<Nl2Sql.Core.Interfaces.IDatabaseConnectionFactory, Nl2Sql.Infrastructure.Database.DatabaseConnectionFactory>();
-builder.Services.AddScoped<Nl2Sql.Core.Interfaces.IEncryptionService, Nl2Sql.Infrastructure.Services.EncryptionService>();
-builder.Services.AddScoped<Nl2Sql.Core.Interfaces.IDatabaseConfigService, Nl2Sql.Infrastructure.Services.DatabaseConfigService>();
-builder.Services.AddScoped<Nl2Sql.Core.Interfaces.ISchemaService, Nl2Sql.Infrastructure.Services.SchemaService>();
-builder.Services.AddScoped<Nl2Sql.Core.Interfaces.ISqlValidationService, Nl2Sql.Infrastructure.Services.SqlValidationService>();
-builder.Services.AddScoped<Nl2Sql.Core.Interfaces.IQueryHistoryService, Nl2Sql.Infrastructure.Services.QueryHistoryService>();
-builder.Services.AddScoped<Nl2Sql.Core.Interfaces.IQueryExecutionService, Nl2Sql.Infrastructure.Services.QueryExecutionService>();
-builder.Services.AddHttpClient<Nl2Sql.Core.Interfaces.IAIService, Nl2Sql.Infrastructure.Services.ClaudeApiService>();
-builder.Services.AddHttpClient<Nl2Sql.Core.Interfaces.IAgentService, Nl2Sql.Infrastructure.Services.AgentOrchestrator>();
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.Authority = clerkAuthority;
+        options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = clerkAuthority.TrimEnd('/'),
+            ValidateAudience = false,
+            ValidateLifetime = true,
+            NameClaimType = ClaimTypes.NameIdentifier,
+            ClockSkew = TimeSpan.FromMinutes(1)
+        };
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = context =>
+            {
+                var azp = context.Principal?.FindFirstValue("azp");
+                if (string.IsNullOrEmpty(azp) || !authorizedParties.Contains(azp, StringComparer.OrdinalIgnoreCase))
+                {
+                    context.Fail("The authorized party claim is missing or not allowed.");
+                }
+                return Task.CompletedTask;
+            }
+        };
+    });
 
+builder.Services.AddAuthorization(options =>
+{
+    options.FallbackPolicy = new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build();
+});
 
-// Add DbContext
-builder.Services.AddDbContext<Nl2Sql.Infrastructure.Data.AppDbContext>(options =>
-    options.UseInMemoryDatabase("Nl2SqlDb"));
+builder.Services.AddScoped<ICurrentUser, CurrentUser>();
+builder.Services.AddScoped<IDatabaseConnectionFactory, Nl2Sql.Infrastructure.Database.DatabaseConnectionFactory>();
+builder.Services.AddScoped<IEncryptionService, EncryptionService>();
+builder.Services.AddScoped<IDatabaseConfigService, DatabaseConfigService>();
+builder.Services.AddScoped<ISchemaService, SchemaService>();
+builder.Services.AddScoped<ISqlValidationService, SqlValidationService>();
+builder.Services.AddScoped<IQueryExecutionService, QueryExecutionService>();
+builder.Services.AddSingleton<ISessionContextService, SessionContextService>();
+builder.Services.AddScoped<IAuditService, AuditService>();
+builder.Services.AddScoped<IBudgetService, BudgetService>();
+builder.Services.AddScoped<ILearningService, LearningService>();
+builder.Services.AddScoped<SchemaSnapshotService>();
+builder.Services.AddHttpClient<IAIService, ClaudeApiService>();
+builder.Services.AddHttpClient<IAgentService, AgentOrchestrator>();
 
+var appDb = builder.Configuration.GetConnectionString("AppDb") ?? "Data Source=datalens.db";
+builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlite(appDb));
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    db.Database.EnsureCreated();
+}
+
 app.UseMiddleware<ExceptionHandlingMiddleware>();
+app.UseMiddleware<CorrelationIdMiddleware>();
 
 if (app.Environment.IsDevelopment())
 {
@@ -58,8 +121,6 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-// Skip HTTPS redirect in Development — Cloud and `dotnet run --launch-profile http`
-// are HTTP-only and otherwise log "Failed to determine the https port for redirect".
 if (!app.Environment.IsDevelopment())
 {
     app.UseHttpsRedirection();
@@ -67,6 +128,10 @@ if (!app.Environment.IsDevelopment())
 
 app.UseCors("AllowReactApp");
 app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+
+public partial class Program { }

@@ -5,5 +5,6 @@ namespace Nl2Sql.Core.Interfaces;
 
 public interface ISchemaService
 {
-    Task<SchemaInfo> GetSchemaInfoAsync(DatabaseConfig config);
+    Task<SchemaInfo> GetSchemaInfoAsync(DatabaseConfig config, bool refresh = false);
+    void Invalidate(string userId, int configId);
 }

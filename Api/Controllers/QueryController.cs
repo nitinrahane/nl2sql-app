@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Nl2Sql.Core.Interfaces;
 using Nl2Sql.Core.Models;
@@ -5,6 +6,7 @@ using Nl2Sql.Core.Models;
 namespace Nl2Sql.Api.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/[controller]")]
 public class QueryController : ControllerBase
 {
@@ -13,16 +15,18 @@ public class QueryController : ControllerBase
     private readonly IDatabaseConfigService _configService;
     private readonly ISqlValidationService _validationService;
     private readonly IQueryExecutionService _executionService;
-    private readonly IQueryHistoryService _historyService;
+    private readonly ICurrentUser _currentUser;
+    private readonly IBudgetService _budgetService;
     private readonly ILogger<QueryController> _logger;
 
     public QueryController(
-        IAIService aiService, 
-        ISchemaService schemaService, 
+        IAIService aiService,
+        ISchemaService schemaService,
         IDatabaseConfigService configService,
         ISqlValidationService validationService,
         IQueryExecutionService executionService,
-        IQueryHistoryService historyService,
+        ICurrentUser currentUser,
+        IBudgetService budgetService,
         ILogger<QueryController> logger)
     {
         _aiService = aiService;
@@ -30,86 +34,20 @@ public class QueryController : ControllerBase
         _configService = configService;
         _validationService = validationService;
         _executionService = executionService;
-        _historyService = historyService;
+        _currentUser = currentUser;
+        _budgetService = budgetService;
         _logger = logger;
-    }
-
-    [HttpPost("generate")]
-    public async Task<ActionResult<AiQueryResponse>> GenerateSql([FromBody] AiQueryRequest request)
-    {
-        if (string.IsNullOrWhiteSpace(request.NaturalLanguageQuery))
-            return BadRequest(new { error = "Query text is required" });
-
-        var config = await _configService.GetConfigByIdAsync(request.DatabaseConfigId);
-        if (config == null)
-            return NotFound(new { error = "Database configuration not found" });
-
-        try
-        {
-            var schema = await _schemaService.GetSchemaInfoAsync(config);
-            var response = await _aiService.GenerateSqlAsync(request.NaturalLanguageQuery, schema, config.Type);
-
-            bool isSuccessful = !response.SqlQuery.StartsWith("ERROR");
-            string? validationError = null;
-
-            if (isSuccessful)
-            {
-                if (!_validationService.ValidateQuery(response.SqlQuery, config.Type, out validationError))
-                {
-                    isSuccessful = false;
-                    response.SqlQuery = $"ERROR: Validation failed. {validationError}";
-                    response.Explanation = "The generated query was blocked by security policies. Please try rephrasing.";
-                }
-            }
-
-            await _historyService.AddHistoryAsync(new Nl2Sql.Core.Entities.QueryHistory
-            {
-                NaturalLanguageQuery = request.NaturalLanguageQuery,
-                SqlQuery = response.SqlQuery,
-                Explanation = response.Explanation,
-                ChartType = response.Visualization?.ChartType ?? "Table",
-                DatabaseConfigId = request.DatabaseConfigId,
-                IsSuccessful = isSuccessful,
-                ErrorMessage = validationError
-            });
-
-            return Ok(response);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error generating SQL for query: {Query}", request.NaturalLanguageQuery);
-            return StatusCode(500, new { error = "Failed to generate SQL. Please try again.", details = ex.Message });
-        }
-    }
-
-    [HttpPost("execute")]
-    public async Task<ActionResult<QueryResult>> ExecuteQuery([FromBody] ExecuteQueryRequest request)
-    {
-        var config = await _configService.GetConfigByIdAsync(request.DatabaseConfigId);
-        if (config == null)
-            return NotFound(new { error = "Database configuration not found" });
-
-        if (!_validationService.ValidateQuery(request.SqlQuery, config.Type, out var validationError))
-            return BadRequest(new { error = $"Query validation failed: {validationError}" });
-
-        try
-        {
-            var result = await _executionService.ExecuteQueryAsync(request.SqlQuery, config);
-            return Ok(result);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error executing query: {Query}", request.SqlQuery);
-            return StatusCode(500, new { error = "Failed to execute query.", details = ex.Message });
-        }
     }
 
     [HttpPost("suggest")]
     public async Task<ActionResult<List<string>>> SuggestQuestions([FromBody] AiQueryRequest request)
     {
-        var config = await _configService.GetConfigByIdAsync(request.DatabaseConfigId);
+        var config = await _configService.GetConfigByIdAsync(_currentUser.UserId, request.DatabaseConfigId);
         if (config == null)
             return NotFound(new { error = "Database configuration not found" });
+
+        if (!await _budgetService.HasCapacityAsync(_currentUser.UserId))
+            return StatusCode(429, new { error = "Daily token budget is exhausted.", errorCode = "budget_exhausted" });
 
         try
         {
@@ -120,21 +58,29 @@ public class QueryController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error generating suggestions");
-            return StatusCode(500, new { error = "Failed to generate suggestions.", details = ex.Message });
+            return StatusCode(500, new { error = "Failed to generate suggestions.", errorCode = "suggest_failed" });
         }
     }
 
-    [HttpGet("history")]
-    public async Task<ActionResult<IEnumerable<Nl2Sql.Core.Entities.QueryHistory>>> GetHistory([FromQuery] int limit = 50)
+    [HttpPost("execute")]
+    public async Task<ActionResult<QueryResult>> ExecuteQuery([FromBody] ExecuteQueryRequest request)
     {
-        var history = await _historyService.GetHistoryAsync(limit);
-        return Ok(history);
-    }
+        var config = await _configService.GetConfigByIdAsync(_currentUser.UserId, request.DatabaseConfigId);
+        if (config == null)
+            return NotFound(new { error = "Database configuration not found" });
 
-    [HttpDelete("history")]
-    public async Task<IActionResult> ClearHistory()
-    {
-        await _historyService.ClearHistoryAsync();
-        return NoContent();
+        if (!_validationService.ValidateQuery(request.SqlQuery, config.Type, out var validationError))
+            return BadRequest(new { error = $"Query validation failed: {validationError}", errorCode = "sql_blocked" });
+
+        try
+        {
+            var result = await _executionService.ExecuteQueryAsync(request.SqlQuery, config);
+            return Ok(result);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error executing query");
+            return StatusCode(500, new { error = "Failed to execute query.", errorCode = "execute_failed" });
+        }
     }
 }

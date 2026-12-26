@@ -1,11 +1,44 @@
 import axios from 'axios';
 
-const API_URL = 'http://localhost:5001/api';
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001/api';
 
 const apiClient = axios.create({
     baseURL: API_URL,
     timeout: 120000,
 });
+
+let tokenGetter: (() => Promise<string | null>) | null = null;
+
+export function setAuthTokenGetter(getter: (() => Promise<string | null>) | null) {
+    tokenGetter = getter;
+}
+
+apiClient.interceptors.request.use(async (config) => {
+    const token = tokenGetter ? await tokenGetter() : null;
+    if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
+    }
+    config.headers['X-Correlation-Id'] = crypto.randomUUID();
+    return config;
+});
+
+apiClient.interceptors.response.use(
+    (response) => response,
+    (error) => {
+        const data = error.response?.data;
+        const message =
+            data?.error ||
+            data?.message ||
+            data?.Message ||
+            (typeof data === 'string' ? data : null) ||
+            error.message ||
+            'Request failed';
+        const wrapped = new Error(message) as Error & { errorCode?: string; status?: number };
+        wrapped.errorCode = data?.errorCode || data?.ErrorCode;
+        wrapped.status = error.response?.status;
+        return Promise.reject(wrapped);
+    }
+);
 
 export interface DatabaseConfig {
     id: number;
@@ -15,22 +48,11 @@ export interface DatabaseConfig {
     createdAt: string;
 }
 
-export interface AiQueryRequest {
-    naturalLanguageQuery: string;
-    databaseConfigId: number;
-}
-
 export interface VisualizationRecommendation {
     chartType: string;
     xAxisColumn: string;
     yAxisColumns: string[];
     title: string;
-}
-
-export interface AiQueryResponse {
-    sqlQuery: string;
-    explanation: string;
-    visualization: VisualizationRecommendation;
 }
 
 export interface ExecuteQueryRequest {
@@ -45,18 +67,6 @@ export interface QueryResult {
     columns: string[];
     totalRowCount: number;
     isTruncated: boolean;
-}
-
-export interface QueryHistory {
-    id: number;
-    naturalLanguageQuery: string;
-    sqlQuery: string;
-    explanation: string;
-    chartType: string;
-    executedAt: string;
-    databaseConfigId: number;
-    isSuccessful: boolean;
-    errorMessage?: string;
 }
 
 export interface TestConnectionRequest {
@@ -98,12 +108,6 @@ export interface SchemaInfo {
     totalTableCount: number;
 }
 
-// Agent types
-export interface AgentRequest {
-    question: string;
-    databaseConfigId: number;
-}
-
 export interface AgentStep {
     type: string;
     description: string;
@@ -117,6 +121,10 @@ export interface AgentMetadata {
     tablesDiscovered: number;
     totalDurationMs: number;
     toolCallCount: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    schemaReused?: boolean;
+    tokensRemainingToday?: number;
 }
 
 export interface AgentResponse {
@@ -132,6 +140,28 @@ export interface AgentResponse {
     steps: AgentStep[];
     metadata: AgentMetadata;
     error?: string;
+    errorCode?: string;
+}
+
+export interface BudgetStatus {
+    dailyLimit: number;
+    usedToday: number;
+    remainingToday: number;
+}
+
+export interface AuditEvent {
+    id: number;
+    databaseConfigId?: number;
+    action: string;
+    outcome: string;
+    sqlFingerprint?: string;
+    rowCount: number;
+    inputTokens: number;
+    outputTokens: number;
+    retryCount: number;
+    durationMs: number;
+    errorCode?: string;
+    createdAt: string;
 }
 
 export const DB_TYPE_LABELS: Record<number, string> = {
@@ -145,6 +175,9 @@ export const DB_TYPE_COLORS: Record<number, string> = {
     1: 'bg-emerald-100 text-emerald-700',
     2: 'bg-orange-100 text-orange-700',
 };
+
+export const CHART_TYPES = ['Table', 'KPI', 'Bar', 'Line', 'Area', 'Pie', 'Scatter', 'Heatmap', '3D'] as const;
+export type ChartType = typeof CHART_TYPES[number];
 
 export const api = {
     getConfigs: async (): Promise<DatabaseConfig[]> => {
@@ -166,19 +199,12 @@ export const api = {
         const response = await apiClient.post<TestConnectionResponse>(`/DatabaseConfig/${id}/test`);
         return response.data;
     },
-
-    getSchema: async (configId: number): Promise<SchemaInfo> => {
-        const response = await apiClient.get<SchemaInfo>(`/Schema/${configId}`);
+    getSchema: async (configId: number, refresh = false): Promise<SchemaInfo> => {
+        const response = await apiClient.get<SchemaInfo>(`/Schema/${configId}`, { params: { refresh } });
         return response.data;
     },
-
-    generateSql: async (request: AiQueryRequest): Promise<AiQueryResponse> => {
-        const response = await apiClient.post<AiQueryResponse>('/Query/generate', request);
-        return response.data;
-    },
-    executeQuery: async (request: ExecuteQueryRequest): Promise<QueryResult> => {
-        const response = await apiClient.post<QueryResult>('/Query/execute', request);
-        return response.data;
+    refreshSession: async (databaseConfigId: number): Promise<void> => {
+        await apiClient.post('/Session/refresh', { databaseConfigId });
     },
     getSuggestions: async (databaseConfigId: number): Promise<string[]> => {
         const response = await apiClient.post<string[]>('/Query/suggest', {
@@ -187,20 +213,22 @@ export const api = {
         });
         return response.data;
     },
-    getHistory: async (limit: number = 50): Promise<QueryHistory[]> => {
-        const response = await apiClient.get<QueryHistory[]>(`/Query/history?limit=${limit}`);
-        return response.data;
-    },
-    clearHistory: async (): Promise<void> => {
-        await apiClient.delete('/Query/history');
-    },
-
-    // Agent
     askAgent: async (question: string, databaseConfigId: number): Promise<AgentResponse> => {
         const response = await apiClient.post<AgentResponse>('/Agent/ask', {
             question,
             databaseConfigId,
         });
         return response.data;
+    },
+    getBudget: async (): Promise<BudgetStatus> => {
+        const response = await apiClient.get<BudgetStatus>('/Ops/budget');
+        return response.data;
+    },
+    getAudit: async (limit = 20): Promise<AuditEvent[]> => {
+        const response = await apiClient.get<AuditEvent[]>('/Ops/audit', { params: { limit } });
+        return response.data;
+    },
+    recordChartFeedback: async (databaseConfigId: number, chosenChartType: string): Promise<void> => {
+        await apiClient.post('/Learning/feedback', { databaseConfigId, chosenChartType });
     },
 };

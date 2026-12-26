@@ -2,6 +2,9 @@
 # One-command local demo for DataLens AI (macOS / Linux).
 # From repo root:
 #   export ANTHROPIC_API_KEY='sk-ant-...'
+#   export CLERK_AUTHORITY='https://your-app.clerk.accounts.dev'
+#   export CLERK_AUTHORIZED_PARTY='http://localhost:5173'
+#   export VITE_CLERK_PUBLISHABLE_KEY='pk_test_...'
 #   ./scripts/run-local-demo.sh
 #
 # If your portfolio still owns 5173, use:
@@ -16,6 +19,11 @@ API_PORT="${API_PORT:-5001}"
 
 if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
   echo "ERROR: export ANTHROPIC_API_KEY first (same Anthropic key used in Cursor Cloud secrets)."
+  exit 1
+fi
+
+if [[ -z "${CLERK_AUTHORITY:-}" || -z "${CLERK_AUTHORIZED_PARTY:-}" || -z "${VITE_CLERK_PUBLISHABLE_KEY:-}" ]]; then
+  echo "ERROR: Clerk is required. Export CLERK_AUTHORITY, CLERK_AUTHORIZED_PARTY, and VITE_CLERK_PUBLISHABLE_KEY."
   exit 1
 fi
 
@@ -131,6 +139,8 @@ echo "==> Starting API on :$API_PORT"
 (
   cd "$ROOT/Api"
   Anthropic__ApiKey="$ANTHROPIC_API_KEY" \
+    Clerk__Authority="$CLERK_AUTHORITY" \
+    Clerk__AuthorizedParties__0="$CLERK_AUTHORIZED_PARTY" \
     ASPNETCORE_ENVIRONMENT=Development \
     ASPNETCORE_URLS="http://localhost:$API_PORT" \
     dotnet run --launch-profile http
@@ -154,15 +164,14 @@ for i in $(seq 1 90); do
   fi
 done
 
-curl -sf -X POST "http://127.0.0.1:$API_PORT/api/DatabaseConfig" \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"Demo Postgres","type":1,"connectionString":"Host=127.0.0.1;Port=5432;Database=datalens_demo;Username=datalens;Password=datalens"}' \
-  >/dev/null 2>&1 || true
+echo "    Sign in with Clerk, then add Demo Postgres:"
+echo "    Host=127.0.0.1;Port=5432;Database=datalens_demo;Username=datalens;Password=datalens"
 
 echo "==> Starting UI on :$UI_PORT"
 (
   cd "$ROOT/client"
-  npm run dev -- --host 127.0.0.1 --port "$UI_PORT" --strictPort
+  VITE_CLERK_PUBLISHABLE_KEY="$VITE_CLERK_PUBLISHABLE_KEY" \
+    npm run dev -- --host 127.0.0.1 --port "$UI_PORT" --strictPort
 ) &
 WEB_PID=$!
 
