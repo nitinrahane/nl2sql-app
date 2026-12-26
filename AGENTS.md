@@ -38,13 +38,13 @@ Session schema stays in memory until `POST /api/Session/refresh`. Schema snapsho
 ### Non-obvious caveats
 
 - `Anthropic__ApiKey` is required before any agent call. Empty key fails when the agent service is constructed.
-- `Clerk__Authority` and `Clerk__AuthorizedParties` are required at API startup. There is no auth bypass.
-- Frontend requires `VITE_CLERK_PUBLISHABLE_KEY`. Without it the UI shows a configuration screen and does not render the app.
-- This Cloud environment currently has Anthropic secrets only. Signed-in end-to-end runs need Clerk keys from the user.
+- Clerk is required outside Development. In Development, missing Clerk configuration temporarily bypasses authentication and uses user id `dev-local-user`.
+- Frontend uses Clerk when `VITE_CLERK_PUBLISHABLE_KEY` is set. In Vite dev without that key, the UI runs with the temporary local bypass.
+- This Cloud environment currently has Anthropic secrets only. Signed-in Clerk runs still need Clerk keys from the user.
 - App metadata uses SQLite (`ConnectionStrings:AppDb`, default `datalens.db`).
 - Frontend API base URL is `VITE_API_URL` or `http://localhost:5001/api`.
 - Pomelo MySQL package emits NU1608 warnings (pre-existing).
 - Agent calls take 15-30 seconds. Frontend timeout is 120s.
 - Global rate limit is 120 req/min/IP. `/api/Health` is excluded and anonymous.
 - Demo DB: `Host=127.0.0.1;Port=5432;Database=datalens_demo;Username=datalens;Password=datalens`.
-- `scripts/run-local-demo.sh` needs Clerk env vars and cannot auto-register a connection without a user token.
+- `scripts/run-local-demo.sh` can run without Clerk in Development and then registers the demo Postgres connection.

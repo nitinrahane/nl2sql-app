@@ -72,7 +72,7 @@ export function ChartViewer({ result, recommendation, chartType }: ChartViewerPr
     }
 
     if (type === 'heatmap') {
-        return <Heatmap result={result} x={axes.x} y={axes.y[0]} />;
+        return <Heatmap result={result} y={axes.y[0]} />;
     }
 
     if (type === '3d') {
@@ -173,7 +173,7 @@ function EmptyChart({ message }: { message: string }) {
     );
 }
 
-function Heatmap({ result, x, y }: { result: QueryResult; x: string; y?: string }) {
+function Heatmap({ result, y }: { result: QueryResult; y?: string }) {
     const numeric = numericColumns(result);
     const valueCol = y && numeric.includes(y) ? y : numeric[0];
     const cats = result.columns.filter(col => col !== valueCol);
@@ -181,9 +181,11 @@ function Heatmap({ result, x, y }: { result: QueryResult; x: string; y?: string 
         return <EmptyChart message="Heatmap needs a category and a numeric value." />;
     }
     const rowKey = cats[0];
-    const colKey = cats[1] ?? x;
+    const colKey = cats.length > 1 ? cats[1] : null;
     const rowLabels = [...new Set(result.data.map(row => String(row[rowKey] ?? '')))].slice(0, 12);
-    const colLabels = [...new Set(result.data.map(row => String(row[colKey] ?? '')))].slice(0, 12);
+    const colLabels = colKey
+        ? [...new Set(result.data.map(row => String(row[colKey] ?? '')))].slice(0, 12)
+        : [valueCol];
     const values = result.data.map(row => toNumber(row[valueCol]));
     const max = Math.max(...values, 1);
 
@@ -192,7 +194,7 @@ function Heatmap({ result, x, y }: { result: QueryResult; x: string; y?: string 
             <table className="text-[11px] border-collapse">
                 <thead>
                     <tr>
-                        <th className="p-1 text-left text-gray-400">{rowKey} / {colKey}</th>
+                        <th className="p-1 text-left text-gray-400">{colKey ? `${rowKey} / ${colKey}` : rowKey}</th>
                         {colLabels.map(col => <th key={col} className="p-1 text-gray-500 font-medium">{col}</th>)}
                     </tr>
                 </thead>
@@ -201,7 +203,9 @@ function Heatmap({ result, x, y }: { result: QueryResult; x: string; y?: string 
                         <tr key={rowLabel}>
                             <td className="p-1 text-gray-600 font-medium">{rowLabel}</td>
                             {colLabels.map(colLabel => {
-                                const match = result.data.find(row => String(row[rowKey] ?? '') === rowLabel && String(row[colKey] ?? '') === colLabel);
+                                const match = colKey
+                                    ? result.data.find(row => String(row[rowKey] ?? '') === rowLabel && String(row[colKey] ?? '') === colLabel)
+                                    : result.data.find(row => String(row[rowKey] ?? '') === rowLabel);
                                 const value = match ? toNumber(match[valueCol]) : 0;
                                 const intensity = value / max;
                                 return (
@@ -209,7 +213,7 @@ function Heatmap({ result, x, y }: { result: QueryResult; x: string; y?: string 
                                         <div
                                             className="min-w-12 h-8 rounded flex items-center justify-center text-[10px]"
                                             style={{ backgroundColor: `rgba(99, 102, 241, ${0.12 + intensity * 0.8})`, color: intensity > 0.55 ? '#fff' : '#312e81' }}
-                                            title={`${rowLabel}, ${colLabel}: ${value}`}
+                                            title={`${rowLabel}: ${value}`}
                                         >
                                             {value ? value.toLocaleString() : ''}
                                         </div>
@@ -248,9 +252,9 @@ function Bars3D({ result, x, y, title }: { result: QueryResult; x: string; y?: s
 
         rows.forEach((row, index) => {
             const value = values[index];
-            const barHeight = (value / max) * (height - 90);
+            const barHeight = (value / max) * (height - 110);
             const left = 40 + index * (barWidth + gap);
-            const top = height - 40 - barHeight;
+            const top = height - 56 - barHeight;
             const depth = 10;
 
             ctx.fillStyle = '#4f46e5';
@@ -274,13 +278,10 @@ function Bars3D({ result, x, y, title }: { result: QueryResult; x: string; y?: s
             ctx.closePath();
             ctx.fill();
 
-            ctx.fillStyle = '#475569';
-            ctx.font = '10px sans-serif';
-            ctx.save();
-            ctx.translate(left + barWidth / 2, height - 24);
-            ctx.rotate(-0.5);
-            ctx.fillText(String(row[x] ?? '').slice(0, 12), 0, 0);
-            ctx.restore();
+            ctx.fillStyle = '#334155';
+            ctx.font = '12px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(String(row[x] ?? '').slice(0, 14), left + barWidth / 2, height - 28);
         });
     }, [result, valueCol, x]);
 
@@ -289,7 +290,7 @@ function Bars3D({ result, x, y, title }: { result: QueryResult; x: string; y?: s
     return (
         <div>
             {title && <p className="text-sm font-medium text-gray-700 text-center mb-2">{title}</p>}
-            <canvas ref={canvasRef} width={720} height={320} className="w-full h-[320px] rounded-lg bg-slate-50" />
+            <canvas ref={canvasRef} width={720} height={340} className="w-full h-[340px] rounded-lg bg-slate-50" />
         </div>
     );
 }

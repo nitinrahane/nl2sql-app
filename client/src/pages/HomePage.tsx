@@ -135,7 +135,7 @@ export function HomePage() {
 
     return (
         <div className="h-full flex">
-            <div className="flex-1 flex flex-col h-screen">
+            <div className="flex-1 flex flex-col h-full min-h-0">
                 {/* Top Bar */}
                 <div className="h-14 border-b border-gray-200 bg-white flex items-center justify-between px-4 shrink-0">
                     <div className="flex items-center gap-3">
@@ -293,8 +293,8 @@ function EmptyState({ suggestions, audit, onSelect, hasDb }: {
     hasDb: boolean;
 }) {
     return (
-        <div className="flex items-center justify-center h-full">
-            <div className="max-w-lg text-center px-4">
+        <div className="h-full overflow-y-auto">
+            <div className="max-w-lg text-center px-4 py-8 mx-auto">
                 <div className="w-14 h-14 bg-brand-100 rounded-2xl flex items-center justify-center mx-auto mb-5">
                     <Brain className="h-7 w-7 text-brand-600" />
                 </div>

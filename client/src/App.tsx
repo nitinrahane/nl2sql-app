@@ -5,6 +5,7 @@ import { Layout } from './components/Layout';
 import { HomePage } from './pages/HomePage';
 import { ConnectionManager } from './components/ConnectionManager';
 import { AuthBridge } from './components/AuthBridge';
+import { clerkEnabled } from './authMode';
 
 const queryClient = new QueryClient({
     defaultOptions: {
@@ -28,23 +29,33 @@ function SignedOutScreen() {
     );
 }
 
+function AppRoutes() {
+    return (
+        <QueryClientProvider client={queryClient}>
+            <BrowserRouter>
+                <Routes>
+                    <Route path="/" element={<Layout />}>
+                        <Route index element={<HomePage />} />
+                        <Route path="settings" element={<ConnectionManager />} />
+                    </Route>
+                </Routes>
+            </BrowserRouter>
+        </QueryClientProvider>
+    );
+}
+
 function App() {
+    if (!clerkEnabled) {
+        return <AppRoutes />;
+    }
+
     return (
         <AuthBridge>
             <Show when="signed-out">
                 <SignedOutScreen />
             </Show>
             <Show when="signed-in">
-                <QueryClientProvider client={queryClient}>
-                    <BrowserRouter>
-                        <Routes>
-                            <Route path="/" element={<Layout />}>
-                                <Route index element={<HomePage />} />
-                                <Route path="settings" element={<ConnectionManager />} />
-                            </Route>
-                        </Routes>
-                    </BrowserRouter>
-                </QueryClientProvider>
+                <AppRoutes />
             </Show>
         </AuthBridge>
     );

@@ -2,10 +2,12 @@
 # One-command local demo for DataLens AI (macOS / Linux).
 # From repo root:
 #   export ANTHROPIC_API_KEY='sk-ant-...'
+#   ./scripts/run-local-demo.sh
+#
+# Clerk is optional in local Development. When these are unset, auth is bypassed:
 #   export CLERK_AUTHORITY='https://your-app.clerk.accounts.dev'
 #   export CLERK_AUTHORIZED_PARTY='http://localhost:5173'
 #   export VITE_CLERK_PUBLISHABLE_KEY='pk_test_...'
-#   ./scripts/run-local-demo.sh
 #
 # If your portfolio still owns 5173, use:
 #   UI_PORT=5174 ./scripts/run-local-demo.sh
@@ -22,9 +24,14 @@ if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
   exit 1
 fi
 
-if [[ -z "${CLERK_AUTHORITY:-}" || -z "${CLERK_AUTHORIZED_PARTY:-}" || -z "${VITE_CLERK_PUBLISHABLE_KEY:-}" ]]; then
-  echo "ERROR: Clerk is required. Export CLERK_AUTHORITY, CLERK_AUTHORIZED_PARTY, and VITE_CLERK_PUBLISHABLE_KEY."
+CLERK_READY=0
+if [[ -n "${CLERK_AUTHORITY:-}" && -n "${CLERK_AUTHORIZED_PARTY:-}" && -n "${VITE_CLERK_PUBLISHABLE_KEY:-}" ]]; then
+  CLERK_READY=1
+elif [[ -n "${CLERK_AUTHORITY:-}" || -n "${CLERK_AUTHORIZED_PARTY:-}" || -n "${VITE_CLERK_PUBLISHABLE_KEY:-}" ]]; then
+  echo "ERROR: set CLERK_AUTHORITY, CLERK_AUTHORIZED_PARTY, and VITE_CLERK_PUBLISHABLE_KEY together, or leave all three unset for the temporary local auth bypass."
   exit 1
+else
+  echo "WARN: Clerk is not configured. Local Development will temporarily skip authentication."
 fi
 
 # client/src/services/api.ts hardcodes http://localhost:5001/api
@@ -139,8 +146,8 @@ echo "==> Starting API on :$API_PORT"
 (
   cd "$ROOT/Api"
   Anthropic__ApiKey="$ANTHROPIC_API_KEY" \
-    Clerk__Authority="$CLERK_AUTHORITY" \
-    Clerk__AuthorizedParties__0="$CLERK_AUTHORIZED_PARTY" \
+    Clerk__Authority="${CLERK_AUTHORITY:-}" \
+    Clerk__AuthorizedParties__0="${CLERK_AUTHORIZED_PARTY:-}" \
     ASPNETCORE_ENVIRONMENT=Development \
     ASPNETCORE_URLS="http://localhost:$API_PORT" \
     dotnet run --launch-profile http
@@ -164,14 +171,26 @@ for i in $(seq 1 90); do
   fi
 done
 
-echo "    Sign in with Clerk, then add Demo Postgres:"
-echo "    Host=127.0.0.1;Port=5432;Database=datalens_demo;Username=datalens;Password=datalens"
+if [[ "$CLERK_READY" -eq 0 ]]; then
+  curl -sf -X POST "http://127.0.0.1:$API_PORT/api/DatabaseConfig" \
+    -H 'Content-Type: application/json' \
+    -d '{"name":"Demo Postgres","type":1,"connectionString":"Host=127.0.0.1;Port=5432;Database=datalens_demo;Username=datalens;Password=datalens"}' \
+    >/dev/null 2>&1 || true
+  echo "    Registered Demo Postgres for the local auth bypass"
+else
+  echo "    Sign in with Clerk, then add Demo Postgres:"
+  echo "    Host=127.0.0.1;Port=5432;Database=datalens_demo;Username=datalens;Password=datalens"
+fi
 
 echo "==> Starting UI on :$UI_PORT"
 (
   cd "$ROOT/client"
-  VITE_CLERK_PUBLISHABLE_KEY="$VITE_CLERK_PUBLISHABLE_KEY" \
-    npm run dev -- --host 127.0.0.1 --port "$UI_PORT" --strictPort
+  if [[ "$CLERK_READY" -eq 1 ]]; then
+    export VITE_CLERK_PUBLISHABLE_KEY
+  else
+    unset VITE_CLERK_PUBLISHABLE_KEY
+  fi
+  npm run dev -- --host 127.0.0.1 --port "$UI_PORT" --strictPort
 ) &
 WEB_PID=$!
 

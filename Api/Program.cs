@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
@@ -25,11 +26,18 @@ var clerkAuthority = builder.Configuration["Clerk:Authority"]?.Trim();
 var authorizedParties = builder.Configuration.GetSection("Clerk:AuthorizedParties").Get<string[]>()
     ?? Array.Empty<string>();
 authorizedParties = authorizedParties.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p.Trim()).ToArray();
+var clerkConfigured = !string.IsNullOrWhiteSpace(clerkAuthority) && authorizedParties.Length > 0;
+var developmentAuthBypass = builder.Environment.IsDevelopment() && !clerkConfigured;
 
-if (string.IsNullOrWhiteSpace(clerkAuthority) || authorizedParties.Length == 0)
+if (!clerkConfigured && !developmentAuthBypass)
 {
     throw new InvalidOperationException(
-        "Clerk:Authority and Clerk:AuthorizedParties must be configured. Authentication cannot be disabled.");
+        "Clerk:Authority and Clerk:AuthorizedParties must be configured outside Development.");
+}
+
+if (developmentAuthBypass)
+{
+    Log.Warning("Clerk is not configured. Development authentication bypass is active and every request runs as {UserId}.", DevelopmentAuthenticationHandler.UserId);
 }
 
 builder.Services.AddControllers();
@@ -50,34 +58,44 @@ builder.Services.AddCors(options =>
         .AllowCredentials());
 });
 
-builder.Services
-    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
-    {
-        options.Authority = clerkAuthority;
-        options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
-        options.TokenValidationParameters = new TokenValidationParameters
+if (developmentAuthBypass)
+{
+    builder.Services
+        .AddAuthentication(DevelopmentAuthenticationHandler.SchemeName)
+        .AddScheme<AuthenticationSchemeOptions, DevelopmentAuthenticationHandler>(
+            DevelopmentAuthenticationHandler.SchemeName, _ => { });
+}
+else
+{
+    builder.Services
+        .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+        .AddJwtBearer(options =>
         {
-            ValidateIssuer = true,
-            ValidIssuer = clerkAuthority.TrimEnd('/'),
-            ValidateAudience = false,
-            ValidateLifetime = true,
-            NameClaimType = ClaimTypes.NameIdentifier,
-            ClockSkew = TimeSpan.FromMinutes(1)
-        };
-        options.Events = new JwtBearerEvents
-        {
-            OnTokenValidated = context =>
+            options.Authority = clerkAuthority;
+            options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
+            options.TokenValidationParameters = new TokenValidationParameters
             {
-                var azp = context.Principal?.FindFirstValue("azp");
-                if (string.IsNullOrEmpty(azp) || !authorizedParties.Contains(azp, StringComparer.OrdinalIgnoreCase))
+                ValidateIssuer = true,
+                ValidIssuer = clerkAuthority!.TrimEnd('/'),
+                ValidateAudience = false,
+                ValidateLifetime = true,
+                NameClaimType = ClaimTypes.NameIdentifier,
+                ClockSkew = TimeSpan.FromMinutes(1)
+            };
+            options.Events = new JwtBearerEvents
+            {
+                OnTokenValidated = context =>
                 {
-                    context.Fail("The authorized party claim is missing or not allowed.");
+                    var azp = context.Principal?.FindFirstValue("azp");
+                    if (string.IsNullOrEmpty(azp) || !authorizedParties.Contains(azp, StringComparer.OrdinalIgnoreCase))
+                    {
+                        context.Fail("The authorized party claim is missing or not allowed.");
+                    }
+                    return Task.CompletedTask;
                 }
-                return Task.CompletedTask;
-            }
-        };
-    });
+            };
+        });
+}
 
 builder.Services.AddAuthorization(options =>
 {
