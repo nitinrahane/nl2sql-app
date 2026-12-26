@@ -19,6 +19,17 @@ if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
   exit 1
 fi
 
+# client/src/services/api.ts hardcodes http://localhost:5001/api
+if [[ "$API_PORT" != "5001" ]]; then
+  echo "ERROR: API_PORT must be 5001. The frontend always calls http://localhost:5001/api."
+  exit 1
+fi
+
+if [[ "$UI_PORT" == "$API_PORT" ]]; then
+  echo "ERROR: UI_PORT and API_PORT must be different (got $UI_PORT)."
+  exit 1
+fi
+
 free_port() {
   local port="$1"
   local pids
@@ -34,6 +45,20 @@ free_port() {
       kill -9 $pids 2>/dev/null || true
     fi
   fi
+}
+
+admin_psql() {
+  if psql -d postgres -v ON_ERROR_STOP=1 "$@" >/dev/null 2>&1; then
+    return 0
+  fi
+  sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 "$@"
+}
+
+admin_psql_query() {
+  if psql -d postgres -tAc "$1" 2>/dev/null; then
+    return 0
+  fi
+  sudo -u postgres psql -d postgres -tAc "$1"
 }
 
 echo "==> Freeing ports $UI_PORT and $API_PORT (stops portfolio/Vite/old API if present)"
@@ -57,14 +82,30 @@ if command -v psql >/dev/null; then
     sudo service postgresql start 2>/dev/null || true
   fi
 
-  createuser -s datalens 2>/dev/null || true
-  psql -d postgres -v ON_ERROR_STOP=0 -c "ALTER USER datalens WITH PASSWORD 'datalens';" 2>/dev/null || true
-  createdb -O datalens datalens_demo 2>/dev/null || true
+  ROLE_EXISTS="$(admin_psql_query "SELECT 1 FROM pg_roles WHERE rolname = 'datalens'" || true)"
+  if [[ "$ROLE_EXISTS" != "1" ]]; then
+    if admin_psql -c "CREATE ROLE datalens LOGIN NOSUPERUSER PASSWORD 'datalens';"; then
+      echo "    Created role datalens (NOSUPERUSER)"
+    else
+      echo "    WARN: could not create role datalens"
+    fi
+  else
+    # Demote if an earlier demo created this role as a superuser. Do not change an existing password.
+    admin_psql -c "ALTER ROLE datalens WITH NOSUPERUSER;" || true
+    echo "    Role datalens already exists; left its password unchanged and ensured NOSUPERUSER"
+  fi
+
+  DB_EXISTS="$(admin_psql_query "SELECT 1 FROM pg_database WHERE datname = 'datalens_demo'" || true)"
+  if [[ "$DB_EXISTS" != "1" ]]; then
+    admin_psql -c "CREATE DATABASE datalens_demo OWNER datalens;" || true
+  fi
+  admin_psql -c "GRANT ALL PRIVILEGES ON DATABASE datalens_demo TO datalens;" || true
 
   if PGPASSWORD=datalens psql -h 127.0.0.1 -U datalens -d datalens_demo -c 'SELECT 1' >/dev/null 2>&1; then
+    # Drop + recreate demo tables only. Manual rows in datalens_demo are removed.
     PGPASSWORD=datalens psql -h 127.0.0.1 -U datalens -d datalens_demo \
-      -f "$ROOT/scripts/seed-demo-postgres.sql" >/dev/null
-    echo "    Seeded datalens_demo"
+      -v ON_ERROR_STOP=1 -f "$ROOT/scripts/seed-demo-postgres.sql" >/dev/null
+    echo "    Reset and seeded datalens_demo (demo tables only)"
   else
     echo "    WARN: could not connect as datalens@127.0.0.1 — add a connection in the UI later."
   fi
@@ -75,11 +116,14 @@ fi
 echo "==> npm install"
 (cd "$ROOT/client" && npm install)
 
+API_PID=""
+WEB_PID=""
+
 cleanup() {
   echo ""
   echo "Stopping demo processes..."
-  [[ -n "${API_PID:-}" ]] && kill "$API_PID" 2>/dev/null || true
-  [[ -n "${WEB_PID:-}" ]] && kill "$WEB_PID" 2>/dev/null || true
+  [[ -n "${API_PID}" ]] && kill "$API_PID" 2>/dev/null || true
+  [[ -n "${WEB_PID}" ]] && kill "$WEB_PID" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
@@ -122,6 +166,12 @@ echo "==> Starting UI on :$UI_PORT"
 ) &
 WEB_PID=$!
 
+sleep 2
+if ! kill -0 "$WEB_PID" 2>/dev/null; then
+  echo "ERROR: UI process exited early. Is port $UI_PORT still in use?"
+  exit 1
+fi
+
 echo ""
 echo "============================================"
 echo " DataLens demo is starting"
@@ -133,4 +183,17 @@ echo " Press Ctrl+C to stop both."
 echo "============================================"
 echo ""
 
-wait
+# Exit if either service dies, then stop the other via the EXIT trap.
+while true; do
+  if ! kill -0 "$API_PID" 2>/dev/null; then
+    wait "$API_PID" || true
+    echo "ERROR: API process exited."
+    exit 1
+  fi
+  if ! kill -0 "$WEB_PID" 2>/dev/null; then
+    wait "$WEB_PID" || true
+    echo "ERROR: UI process exited."
+    exit 1
+  fi
+  sleep 1
+done

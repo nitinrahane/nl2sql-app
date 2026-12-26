@@ -33,7 +33,7 @@ export ANTHROPIC_API_KEY='sk-ant-...'   # same key as Cursor Cloud secret ANTHRO
 ./scripts/run-local-demo.sh
 ```
 
-Opens API on `:5001` and UI on `:5173`, frees those ports first (stops a portfolio Vite if it was bound there), seeds Postgres `datalens_demo` when possible, and registers **Demo Postgres** in the API.
+Opens API on `:5001` and UI on `:5173`, frees those ports first (stops a portfolio Vite if it was bound there), and registers **Demo Postgres** in the API. When Postgres is available, the seed step **drops and recreates** the four demo tables in `datalens_demo` only, so any manual rows you added to that demo database are removed. Other databases are left alone. The demo role `datalens` is created without superuser rights, and an existing `datalens` password is not overwritten.
 
 If your portfolio still appears, use a free UI port:
 
