@@ -6,6 +6,6 @@ public class QueryResult
     public int RowCount { get; set; }
     public long ExecutionTimeMs { get; set; }
     public List<string> Columns { get; set; } = new();
-    public int TotalRowCount { get; set; }
+    public int? TotalRowCount { get; set; }
     public bool IsTruncated { get; set; }
 }

@@ -66,11 +66,11 @@ public class ClaudeApiService : IAIService
             }
         };
 
-        var responseText = await CallAnthropicApiWithRetry(requestBody);
-        return ParseSqlResponse(responseText, databaseType);
+        var response = await CallAnthropicApiWithRetry(requestBody);
+        return ParseSqlResponse(response.Text, databaseType);
     }
 
-    public async Task<List<string>> GenerateSuggestionsAsync(SchemaInfo schemaInfo, DatabaseType dbType)
+    public async Task<SuggestionResult> GenerateSuggestionsAsync(SchemaInfo schemaInfo, DatabaseType dbType)
     {
         var schemaContext = FormatSchema(schemaInfo);
         var systemPrompt = $@"You are a data analyst helping a non-technical user explore their database. Based on the schema below, suggest 5 diverse, practical questions that would reveal useful business insights.
@@ -99,8 +99,13 @@ Return ONLY a JSON array of strings, no other text:
             }
         };
 
-        var responseText = await CallAnthropicApiWithRetry(requestBody);
-        return ParseSuggestionsResponse(responseText);
+        var response = await CallAnthropicApiWithRetry(requestBody);
+        return new SuggestionResult
+        {
+            Suggestions = ParseSuggestionsResponse(response.Text),
+            InputTokens = response.InputTokens,
+            OutputTokens = response.OutputTokens
+        };
     }
 
     private string BuildSqlGenerationPrompt(string schemaContext, string dbName, DatabaseType databaseType)
@@ -174,7 +179,7 @@ OUTPUT FORMAT — return ONLY this JSON, no other text:
 }}";
     }
 
-    private async Task<string> CallAnthropicApiWithRetry(object requestBody)
+    private async Task<AnthropicTextResponse> CallAnthropicApiWithRetry(object requestBody)
     {
         Exception? lastException = null;
 
@@ -207,7 +212,11 @@ OUTPUT FORMAT — return ONLY this JSON, no other text:
                 }
 
                 var responseData = await response.Content.ReadFromJsonAsync<JsonElement>();
-                return responseData.GetProperty("content")[0].GetProperty("text").GetString() ?? string.Empty;
+                var usage = ReadUsage(responseData);
+                return new AnthropicTextResponse(
+                    responseData.GetProperty("content")[0].GetProperty("text").GetString() ?? string.Empty,
+                    usage.InputTokens,
+                    usage.OutputTokens);
             }
             catch (HttpRequestException ex)
             {
@@ -222,6 +231,20 @@ OUTPUT FORMAT — return ONLY this JSON, no other text:
 
         throw lastException ?? new HttpRequestException("Failed to call Anthropic API after retries");
     }
+
+    private static (int InputTokens, int OutputTokens) ReadUsage(JsonElement responseData)
+    {
+        if (!responseData.TryGetProperty("usage", out var usage))
+        {
+            return (0, 0);
+        }
+
+        var input = usage.TryGetProperty("input_tokens", out var inputTokens) ? inputTokens.GetInt32() : 0;
+        var output = usage.TryGetProperty("output_tokens", out var outputTokens) ? outputTokens.GetInt32() : 0;
+        return (input, output);
+    }
+
+    private sealed record AnthropicTextResponse(string Text, int InputTokens, int OutputTokens);
 
     private AiQueryResponse ParseSqlResponse(string responseText, DatabaseType databaseType)
     {

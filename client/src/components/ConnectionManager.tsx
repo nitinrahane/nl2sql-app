@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, DB_TYPE_LABELS, DB_TYPE_COLORS, type DatabaseConfig, type TestConnectionResponse } from '../services/api';
 import { Button } from './ui/button';
-import { Trash2, Plus, Database, CheckCircle2, XCircle, Loader2, Plug, RefreshCw, Eye, EyeOff, AlertTriangle } from 'lucide-react';
+import { Trash2, Plus, Database, CheckCircle2, XCircle, Loader2, Plug, RefreshCw, AlertTriangle } from 'lucide-react';
 import { cn } from '../lib/utils';
 
 export function ConnectionManager() {
@@ -10,7 +10,6 @@ export function ConnectionManager() {
     const [isCreating, setIsCreating] = useState(false);
     const [newConfig, setNewConfig] = useState({ name: '', type: 0, connectionString: '' });
     const [testResult, setTestResult] = useState<TestConnectionResponse | null>(null);
-    const [showConnStr, setShowConnStr] = useState<Record<number, boolean>>({});
     const [connectionStatuses, setConnectionStatuses] = useState<Record<number, TestConnectionResponse | 'loading'>>({});
 
     const { data: configs, isLoading } = useQuery({
@@ -68,10 +67,6 @@ export function ConnectionManager() {
                 [config.id]: { success: false, message: 'Test failed' },
             }));
         }
-    };
-
-    const maskConnectionString = (connStr: string) => {
-        return connStr.replace(/(password|pwd)\s*=\s*[^;]+/gi, '$1=••••••');
     };
 
     if (isLoading) {
@@ -188,7 +183,6 @@ export function ConnectionManager() {
             <div className="space-y-3">
                 {configs?.map((config) => {
                     const status = connectionStatuses[config.id];
-                    const isVisible = showConnStr[config.id];
 
                     return (
                         <div key={config.id} className="bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:shadow-md transition-shadow">
@@ -232,16 +226,10 @@ export function ConnectionManager() {
                                 </div>
                             </div>
 
-                            <div className="mt-3 flex items-center gap-2">
-                                <code className="flex-1 text-[11px] bg-gray-50 border border-gray-100 px-2.5 py-1.5 rounded-md font-mono text-gray-500 overflow-hidden text-ellipsis whitespace-nowrap">
-                                    {isVisible ? config.connectionString : maskConnectionString(config.connectionString)}
+                            <div className="mt-3">
+                                <code className="block text-[11px] bg-gray-50 border border-gray-100 px-2.5 py-1.5 rounded-md font-mono text-gray-500">
+                                    Connection string stored encrypted. It is never returned to the browser.
                                 </code>
-                                <button
-                                    onClick={() => setShowConnStr(prev => ({ ...prev, [config.id]: !prev[config.id] }))}
-                                    className="p-1 text-gray-400 hover:text-gray-600 rounded"
-                                >
-                                    {isVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                                </button>
                             </div>
 
                             {status && status !== 'loading' && (

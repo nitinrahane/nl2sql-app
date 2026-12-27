@@ -7,63 +7,121 @@ namespace Nl2Sql.Infrastructure.Services;
 
 public class DatabaseConfigService : IDatabaseConfigService
 {
+    public const string MaskedConnectionString = "********";
+
     private readonly AppDbContext _context;
     private readonly IEncryptionService _encryptionService;
+    private readonly ISessionContextService _sessionService;
+    private readonly ISchemaService _schemaService;
+    private readonly SchemaSnapshotService _snapshots;
 
-    public DatabaseConfigService(AppDbContext context, IEncryptionService encryptionService)
+    public DatabaseConfigService(
+        AppDbContext context,
+        IEncryptionService encryptionService,
+        ISessionContextService sessionService,
+        ISchemaService schemaService,
+        SchemaSnapshotService snapshots)
     {
         _context = context;
         _encryptionService = encryptionService;
+        _sessionService = sessionService;
+        _schemaService = schemaService;
+        _snapshots = snapshots;
     }
 
-    public async Task<IEnumerable<DatabaseConfig>> GetAllConfigsAsync()
+    public async Task<IEnumerable<DatabaseConfig>> GetAllConfigsAsync(string userId)
     {
-        var configs = await _context.DatabaseConfigs.ToListAsync();
-        foreach (var config in configs)
-        {
-            config.ConnectionString = _encryptionService.Decrypt(config.ConnectionString);
-        }
-        return configs;
+        var configs = await _context.DatabaseConfigs
+            .AsNoTracking()
+            .Where(c => c.UserId == userId)
+            .OrderBy(c => c.Name)
+            .ToListAsync();
+
+        return configs.Select(ToPublic).ToList();
     }
 
-    public async Task<DatabaseConfig?> GetConfigByIdAsync(int id)
+    public async Task<DatabaseConfig?> GetConfigByIdAsync(string userId, int id)
     {
-        var config = await _context.DatabaseConfigs.FindAsync(id);
-        if (config != null)
-        {
-            config.ConnectionString = _encryptionService.Decrypt(config.ConnectionString);
-        }
-        return config;
-    }
+        var config = await _context.DatabaseConfigs
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == id && c.UserId == userId);
+        if (config == null) return null;
 
-    public async Task<DatabaseConfig> CreateConfigAsync(DatabaseConfig config)
-    {
-        config.ConnectionString = _encryptionService.Encrypt(config.ConnectionString);
-        _context.DatabaseConfigs.Add(config);
-        await _context.SaveChangesAsync();
-        
-        // Decrypt for the return value
         config.ConnectionString = _encryptionService.Decrypt(config.ConnectionString);
         return config;
     }
 
-    public async Task UpdateConfigAsync(DatabaseConfig config)
+    public async Task<DatabaseConfig> CreateConfigAsync(string userId, DatabaseConfig config)
     {
-        config.ConnectionString = _encryptionService.Encrypt(config.ConnectionString);
-        _context.Entry(config).State = EntityState.Modified;
+        var entity = new DatabaseConfig
+        {
+            UserId = userId,
+            Name = config.Name.Trim(),
+            Type = config.Type,
+            ConnectionString = _encryptionService.Encrypt(config.ConnectionString),
+            CreatedAt = DateTime.UtcNow
+        };
+        _context.DatabaseConfigs.Add(entity);
         await _context.SaveChangesAsync();
-        
-        // Decrypt back
-        config.ConnectionString = _encryptionService.Decrypt(config.ConnectionString);
+        return ToPublic(entity);
     }
 
-    public async Task DeleteConfigAsync(int id)
+    public async Task UpdateConfigAsync(string userId, DatabaseConfig config)
     {
-        var config = await _context.DatabaseConfigs.FindAsync(id);
-        if (config != null)
+        var existing = await _context.DatabaseConfigs
+            .FirstOrDefaultAsync(c => c.Id == config.Id && c.UserId == userId)
+            ?? throw new InvalidOperationException("Database configuration not found");
+
+        var connectionChanged = existing.Type != config.Type;
+        existing.Name = config.Name;
+        existing.Type = config.Type;
+        if (!string.IsNullOrWhiteSpace(config.ConnectionString)
+            && !string.Equals(config.ConnectionString, MaskedConnectionString, StringComparison.Ordinal))
         {
-            _context.DatabaseConfigs.Remove(config);
-            await _context.SaveChangesAsync();
+            existing.ConnectionString = _encryptionService.Encrypt(config.ConnectionString);
+            connectionChanged = true;
         }
+
+        await _context.SaveChangesAsync();
+
+        if (connectionChanged)
+        {
+            await InvalidateSchemaAsync(userId, config.Id);
+        }
+    }
+
+    public async Task DeleteConfigAsync(string userId, int id)
+    {
+        var config = await _context.DatabaseConfigs
+            .FirstOrDefaultAsync(c => c.Id == id && c.UserId == userId);
+        if (config == null) return;
+
+        var snapshots = _context.SchemaSnapshots.Where(s => s.DatabaseConfigId == id && s.UserId == userId);
+        _context.SchemaSnapshots.RemoveRange(snapshots);
+        var prefs = _context.LearningPreferences.Where(p => p.DatabaseConfigId == id && p.UserId == userId);
+        _context.LearningPreferences.RemoveRange(prefs);
+        _context.DatabaseConfigs.Remove(config);
+        await _context.SaveChangesAsync();
+        await InvalidateSchemaAsync(userId, id);
+    }
+
+    private async Task InvalidateSchemaAsync(string userId, int configId)
+    {
+        _sessionService.Clear(userId, configId);
+        _schemaService.Invalidate(userId, configId);
+        await _snapshots.DeleteAsync(userId, configId);
+    }
+
+    private DatabaseConfig ToPublic(DatabaseConfig config)
+    {
+        return new DatabaseConfig
+        {
+            Id = config.Id,
+            UserId = config.UserId,
+            Name = config.Name,
+            Type = config.Type,
+            ConnectionString = MaskedConnectionString,
+            CreatedAt = config.CreatedAt
+        };
     }
 }

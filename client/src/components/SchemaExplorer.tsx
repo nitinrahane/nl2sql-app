@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type TableInfo } from '../services/api';
-import { ChevronRight, ChevronDown, Table, Key, Link2, Search, Loader2, X, Database } from 'lucide-react';
+import { ChevronRight, ChevronDown, Table, Key, Link2, Search, Loader2, X, Database, RefreshCw } from 'lucide-react';
 import { cn } from '../lib/utils';
 
 interface SchemaExplorerProps {
@@ -12,12 +12,30 @@ interface SchemaExplorerProps {
 export function SchemaExplorer({ configId, onClose }: SchemaExplorerProps) {
     const [search, setSearch] = useState('');
     const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
+    const [refreshing, setRefreshing] = useState(false);
+    const [refreshError, setRefreshError] = useState<string | null>(null);
+    const queryClient = useQueryClient();
 
     const { data: schema, isLoading, error } = useQuery({
         queryKey: ['schema', configId],
         queryFn: () => api.getSchema(configId),
         staleTime: 5 * 60 * 1000,
     });
+
+    const handleRefresh = async () => {
+        setRefreshing(true);
+        setRefreshError(null);
+        try {
+            await api.refreshSession(configId);
+            const fresh = await api.getSchema(configId, true);
+            queryClient.setQueryData(['schema', configId], fresh);
+            await queryClient.invalidateQueries({ queryKey: ['suggestions', configId] });
+        } catch (err) {
+            setRefreshError(err instanceof Error ? err.message : 'Schema refresh failed.');
+        } finally {
+            setRefreshing(false);
+        }
+    };
 
     const toggleTable = (tableName: string) => {
         setExpandedTables(prev => {
@@ -43,9 +61,14 @@ export function SchemaExplorer({ configId, onClose }: SchemaExplorerProps) {
                     <Database className="h-4 w-4 text-brand-600" />
                     <h3 className="font-semibold text-sm text-gray-900">Schema Explorer</h3>
                 </div>
-                <button onClick={onClose} className="p-1 text-gray-400 hover:text-gray-600 rounded-md hover:bg-gray-100">
-                    <X className="h-4 w-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                    <button onClick={handleRefresh} disabled={refreshing} className="p-1 text-gray-400 hover:text-gray-600 rounded-md hover:bg-gray-100 disabled:opacity-50" title="Refresh schema">
+                        <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+                    </button>
+                    <button onClick={onClose} className="p-1 text-gray-400 hover:text-gray-600 rounded-md hover:bg-gray-100">
+                        <X className="h-4 w-4" />
+                    </button>
+                </div>
             </div>
 
             <div className="px-3 py-2 border-b border-gray-100">
@@ -67,9 +90,9 @@ export function SchemaExplorer({ configId, onClose }: SchemaExplorerProps) {
                         <Loader2 className="h-5 w-5 animate-spin text-brand-500" />
                     </div>
                 )}
-                {error && (
+                {(error || refreshError) && (
                     <div className="p-4 text-xs text-red-600">
-                        Failed to load schema. Make sure the database connection is active.
+                        {refreshError || 'Failed to load schema. Make sure the database connection is active.'}
                     </div>
                 )}
                 {schema && (
