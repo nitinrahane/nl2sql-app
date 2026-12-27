@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Nl2Sql.Core.Interfaces;
 using Nl2Sql.Core.Models;
+using Nl2Sql.Infrastructure.Services;
 
 namespace Nl2Sql.Api.Controllers;
 
@@ -11,7 +12,7 @@ namespace Nl2Sql.Api.Controllers;
 public class QueryController : ControllerBase
 {
     private readonly IAIService _aiService;
-    private readonly ISchemaService _schemaService;
+    private readonly SchemaContextService _schemaContext;
     private readonly IDatabaseConfigService _configService;
     private readonly ISqlValidationService _validationService;
     private readonly IQueryExecutionService _executionService;
@@ -21,7 +22,7 @@ public class QueryController : ControllerBase
 
     public QueryController(
         IAIService aiService,
-        ISchemaService schemaService,
+        SchemaContextService schemaContext,
         IDatabaseConfigService configService,
         ISqlValidationService validationService,
         IQueryExecutionService executionService,
@@ -30,7 +31,7 @@ public class QueryController : ControllerBase
         ILogger<QueryController> logger)
     {
         _aiService = aiService;
-        _schemaService = schemaService;
+        _schemaContext = schemaContext;
         _configService = configService;
         _validationService = validationService;
         _executionService = executionService;
@@ -58,8 +59,10 @@ public class QueryController : ControllerBase
 
         try
         {
-            var schema = await _schemaService.GetSchemaInfoAsync(config);
-            var result = await _aiService.GenerateSuggestionsAsync(schema, config.Type);
+            var loaded = await _schemaContext.GetOrDiscoverAsync(userId, config);
+            if (loaded.Conflict || loaded.Schema == null)
+                return Conflict(new { error = "Schema context changed. Retry the request.", errorCode = "schema_changed" });
+            var result = await _aiService.GenerateSuggestionsAsync(loaded.Schema, config.Type);
             await _budgetService.SettleAsync(userId, reservation.ReservedTokens, result.InputTokens, result.OutputTokens);
             return Ok(result.Suggestions);
         }

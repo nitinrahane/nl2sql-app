@@ -17,7 +17,6 @@ public class AgentOrchestrator : IAgentService
     private readonly string _apiKey;
     private readonly string _model;
     private readonly ILogger<AgentOrchestrator> _logger;
-    private readonly ISchemaService _schemaService;
     private readonly ISqlValidationService _validationService;
     private readonly IQueryExecutionService _executionService;
     private readonly IDatabaseConfigService _configService;
@@ -25,7 +24,7 @@ public class AgentOrchestrator : IAgentService
     private readonly IBudgetService _budgetService;
     private readonly IAuditService _auditService;
     private readonly ILearningService _learningService;
-    private readonly SchemaSnapshotService _schemaSnapshots;
+    private readonly SchemaContextService _schemaContext;
 
     private const string AnthropicApiUrl = "https://api.anthropic.com/v1/messages";
     private const string FallbackModel = "claude-sonnet-5-5";
@@ -56,7 +55,6 @@ public class AgentOrchestrator : IAgentService
         HttpClient httpClient,
         IConfiguration configuration,
         ILogger<AgentOrchestrator> logger,
-        ISchemaService schemaService,
         ISqlValidationService validationService,
         IQueryExecutionService executionService,
         IDatabaseConfigService configService,
@@ -64,11 +62,10 @@ public class AgentOrchestrator : IAgentService
         IBudgetService budgetService,
         IAuditService auditService,
         ILearningService learningService,
-        SchemaSnapshotService schemaSnapshots)
+        SchemaContextService schemaContext)
     {
         _httpClient = httpClient;
         _logger = logger;
-        _schemaService = schemaService;
         _validationService = validationService;
         _executionService = executionService;
         _configService = configService;
@@ -76,7 +73,7 @@ public class AgentOrchestrator : IAgentService
         _budgetService = budgetService;
         _auditService = auditService;
         _learningService = learningService;
-        _schemaSnapshots = schemaSnapshots;
+        _schemaContext = schemaContext;
         _apiKey = configuration["Anthropic:ApiKey"]?.Trim() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(_apiKey))
         {
@@ -122,24 +119,21 @@ public class AgentOrchestrator : IAgentService
         {
             var session = _sessionService.GetOrCreate(userId, databaseConfigId);
             var generation = session.Generation;
-            var schemaReused = session.Schema != null;
-            if (session.Schema == null)
+            var loaded = await _schemaContext.GetOrDiscoverAsync(userId, config);
+            if (loaded.Conflict || loaded.Schema == null)
             {
-                var snapshot = await _schemaSnapshots.GetAsync(userId, databaseConfigId);
-                if (snapshot != null)
+                return new AgentResponse
                 {
-                    session.Schema = snapshot;
-                    schemaReused = true;
-                }
-                else
-                {
-                    session.Schema = await DiscoverAndPersistSchema(userId, config, generation);
-                }
-                session.Generation = generation;
-                _sessionService.TrySave(session);
+                    Success = false,
+                    Error = "Schema context changed. Retry the question.",
+                    ErrorCode = "schema_changed"
+                };
             }
 
-            ctx.Schema = session.Schema;
+            var schemaReused = loaded.Reused;
+            session.Schema = loaded.Schema;
+            session.Generation = generation;
+            ctx.Schema = loaded.Schema;
             var preferredChart = await _learningService.GetPreferredChartAsync(userId, databaseConfigId);
             var systemPrompt = BuildSystemPrompt(config.Type, session, preferredChart);
             var tools = BuildToolDefinitions();
@@ -353,28 +347,20 @@ public class AgentOrchestrator : IAgentService
     {
         try
         {
-            var session = _sessionService.GetOrCreate(userId, config.Id);
-            if (session.Schema != null)
+            var loaded = await _schemaContext.GetOrDiscoverAsync(userId, config);
+            if (loaded.Conflict || loaded.Schema == null)
             {
-                ctx.Schema = session.Schema;
-                ctx.SafetyChecks.Add("schema_reused");
-                ctx.Steps.Add(new AgentStep
-                {
-                    Type = "schema_discovery",
-                    Description = $"Reused cached schema with {ctx.Schema.Tables.Count} tables",
-                    Success = true
-                });
-                return WrapUntrusted("schema", FormatSchemaForAgent(ctx.Schema));
+                return WrapUntrusted("tool_error", "Schema context changed. Retry the request.");
             }
 
-            ctx.Schema = await DiscoverAndPersistSchema(userId, config, session.Generation);
-            session.Schema = ctx.Schema;
-            _sessionService.TrySave(session);
-            ctx.SafetyChecks.Add("schema_discovered");
+            ctx.Schema = loaded.Schema;
+            ctx.SafetyChecks.Add(loaded.Reused ? "schema_reused" : "schema_discovered");
             ctx.Steps.Add(new AgentStep
             {
                 Type = "schema_discovery",
-                Description = $"Discovered {ctx.Schema.Tables.Count} tables with columns, primary keys, and foreign key relationships",
+                Description = loaded.Reused
+                    ? $"Reused saved schema with {ctx.Schema.Tables.Count} tables"
+                    : $"Discovered {ctx.Schema.Tables.Count} tables with columns, primary keys, and foreign key relationships",
                 Success = true
             });
 
@@ -741,13 +727,6 @@ SAFETY:
         }
 
         return sb.ToString();
-    }
-
-    private async Task<SchemaInfo> DiscoverAndPersistSchema(string userId, DatabaseConfig config, long generation)
-    {
-        var schema = await _schemaService.GetSchemaInfoAsync(config);
-        await _schemaSnapshots.SaveAsync(userId, config.Id, schema, generation);
-        return schema;
     }
 
     private static int EstimateTokens(string systemPrompt, object[] tools, List<object> messages)

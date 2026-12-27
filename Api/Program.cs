@@ -116,6 +116,7 @@ builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<IBudgetService, BudgetService>();
 builder.Services.AddScoped<ILearningService, LearningService>();
 builder.Services.AddScoped<SchemaSnapshotService>();
+builder.Services.AddScoped<SchemaContextService>();
 builder.Services.AddHttpClient<IAIService, ClaudeApiService>();
 builder.Services.AddHttpClient<IAgentService, AgentOrchestrator>();
 

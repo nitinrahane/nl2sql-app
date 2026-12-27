@@ -11,68 +11,35 @@ namespace Nl2Sql.Api.Controllers;
 [Route("api/[controller]")]
 public class SchemaController : ControllerBase
 {
-    private readonly ISchemaService _schemaService;
     private readonly IDatabaseConfigService _configService;
-    private readonly ISessionContextService _sessionService;
-    private readonly SchemaSnapshotService _snapshots;
+    private readonly SchemaContextService _schemaContext;
     private readonly ICurrentUser _currentUser;
 
     public SchemaController(
-        ISchemaService schemaService,
         IDatabaseConfigService configService,
-        ISessionContextService sessionService,
-        SchemaSnapshotService snapshots,
+        SchemaContextService schemaContext,
         ICurrentUser currentUser)
     {
-        _schemaService = schemaService;
         _configService = configService;
-        _sessionService = sessionService;
-        _snapshots = snapshots;
+        _schemaContext = schemaContext;
         _currentUser = currentUser;
     }
 
     [HttpGet("{configId}")]
-    public async Task<ActionResult<SchemaInfo>> GetSchema(int configId, [FromQuery] bool refresh = false)
+    public async Task<ActionResult<SchemaInfo>> GetSchema(int configId)
     {
         var config = await _configService.GetConfigByIdAsync(_currentUser.UserId, configId);
         if (config == null) return NotFound(new { error = "Database configuration not found" });
 
         try
         {
-            var userId = _currentUser.UserId;
-            var generation = _sessionService.CurrentGeneration(userId, configId);
-            var session = _sessionService.GetOrCreate(userId, configId);
-            if (!refresh && session.Schema != null && session.Generation == generation) return Ok(session.Schema);
-
-            SchemaInfo schema;
-            if (!refresh)
+            var loaded = await _schemaContext.GetOrDiscoverAsync(_currentUser.UserId, config);
+            if (loaded.Conflict)
             {
-                schema = await _snapshots.GetAsync(userId, configId)
-                    ?? await _schemaService.GetSchemaInfoAsync(config);
-            }
-            else
-            {
-                schema = await _schemaService.GetSchemaInfoAsync(config, refresh: true);
+                return Conflict(new { error = "Schema context changed. Retry the request.", errorCode = "schema_changed" });
             }
 
-            if (_sessionService.CurrentGeneration(userId, configId) != generation)
-            {
-                return Conflict(new { error = "Schema context was refreshed. Retry the request.", errorCode = "schema_refreshed" });
-            }
-
-            var saved = await _snapshots.SaveAsync(userId, configId, schema, generation);
-            if (!saved)
-            {
-                return Conflict(new { error = "Schema context was refreshed. Retry the request.", errorCode = "schema_refreshed" });
-            }
-
-            session.Schema = schema;
-            session.Generation = generation;
-            if (!_sessionService.TrySave(session))
-            {
-                return Conflict(new { error = "Schema context was refreshed. Retry the request.", errorCode = "schema_refreshed" });
-            }
-            return Ok(schema);
+            return Ok(loaded.Schema);
         }
         catch (Exception)
         {

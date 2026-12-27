@@ -12,13 +12,13 @@ DataLens AI — a production-oriented agentic database explorer. Clerk authentic
 
 | Tool | Purpose |
 |------|---------|
-| `discover_schema` | Reuses the session/schema snapshot when present; otherwise reads live schema |
+| `discover_schema` | Reuses the saved schema for that database until the connection is deleted |
 | `execute_sql` | Validates a single SELECT and executes it (max 3 attempts, 500 rows) |
 | `present_results` | Captures insights, visualization config, assumptions, limitations |
 
 The loop stops at 10 iterations. `POST /api/Agent/ask` requires a Clerk bearer token and body `{ "question": "...", "databaseConfigId": N }`.
 
-Session schema stays in memory until `POST /api/Session/refresh`. Schema snapshots are persisted; query result rows are not.
+Each database keeps its discovered schema until that connection is deleted, or until its connection string or database type changes. Schema snapshots are persisted; query result rows are not.
 
 ### Services
 
