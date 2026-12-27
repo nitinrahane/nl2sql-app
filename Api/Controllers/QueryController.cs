@@ -42,21 +42,30 @@ public class QueryController : ControllerBase
     [HttpPost("suggest")]
     public async Task<ActionResult<List<string>>> SuggestQuestions([FromBody] AiQueryRequest request)
     {
-        var config = await _configService.GetConfigByIdAsync(_currentUser.UserId, request.DatabaseConfigId);
+        var userId = _currentUser.UserId;
+        var config = await _configService.GetConfigByIdAsync(userId, request.DatabaseConfigId);
         if (config == null)
             return NotFound(new { error = "Database configuration not found" });
 
-        if (!await _budgetService.HasCapacityAsync(_currentUser.UserId))
+        var status = await _budgetService.GetStatusAsync(userId);
+        var reservedTokens = Math.Min(status.RemainingToday, 2048);
+        if (reservedTokens < 256)
+            return StatusCode(429, new { error = "Daily token budget is exhausted.", errorCode = "budget_exhausted" });
+
+        var reservation = await _budgetService.TryReserveAsync(userId, reservedTokens);
+        if (!reservation.Accepted)
             return StatusCode(429, new { error = "Daily token budget is exhausted.", errorCode = "budget_exhausted" });
 
         try
         {
             var schema = await _schemaService.GetSchemaInfoAsync(config);
-            var suggestions = await _aiService.GenerateSuggestionsAsync(schema, config.Type);
-            return Ok(suggestions);
+            var result = await _aiService.GenerateSuggestionsAsync(schema, config.Type);
+            await _budgetService.SettleAsync(userId, reservation.ReservedTokens, result.InputTokens, result.OutputTokens);
+            return Ok(result.Suggestions);
         }
         catch (Exception ex)
         {
+            await _budgetService.SettleAsync(userId, reservation.ReservedTokens, 0, 0);
             _logger.LogError(ex, "Error generating suggestions");
             return StatusCode(500, new { error = "Failed to generate suggestions.", errorCode = "suggest_failed" });
         }

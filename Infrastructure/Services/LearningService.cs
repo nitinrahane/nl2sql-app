@@ -24,6 +24,7 @@ public class LearningService : ILearningService
 
     public async Task RecordFeedbackAsync(string userId, int databaseConfigId, string chosenChartType)
     {
+        var chart = string.IsNullOrWhiteSpace(chosenChartType) ? "Table" : chosenChartType.Trim();
         var pref = await _context.LearningPreferences
             .FirstOrDefaultAsync(p => p.UserId == userId && p.DatabaseConfigId == databaseConfigId);
 
@@ -32,12 +33,26 @@ public class LearningService : ILearningService
             pref = new LearningPreference
             {
                 UserId = userId,
-                DatabaseConfigId = databaseConfigId
+                DatabaseConfigId = databaseConfigId,
+                PreferredChartType = chart,
+                FeedbackCount = 1,
+                UpdatedAt = DateTime.UtcNow
             };
             _context.LearningPreferences.Add(pref);
+            try
+            {
+                await _context.SaveChangesAsync();
+                return;
+            }
+            catch (DbUpdateException)
+            {
+                _context.ChangeTracker.Clear();
+                pref = await _context.LearningPreferences
+                    .FirstAsync(p => p.UserId == userId && p.DatabaseConfigId == databaseConfigId);
+            }
         }
 
-        pref.PreferredChartType = string.IsNullOrWhiteSpace(chosenChartType) ? "Table" : chosenChartType.Trim();
+        pref.PreferredChartType = chart;
         pref.FeedbackCount += 1;
         pref.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync();

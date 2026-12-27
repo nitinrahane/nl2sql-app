@@ -54,7 +54,7 @@ public class QueryExecutionService : IQueryExecutionService
             RowCount = dataList.Count,
             ExecutionTimeMs = stopwatch.ElapsedMilliseconds,
             Columns = columns,
-            TotalRowCount = dataList.Count,
+            TotalRowCount = truncated ? null : dataList.Count,
             IsTruncated = truncated
         };
     }

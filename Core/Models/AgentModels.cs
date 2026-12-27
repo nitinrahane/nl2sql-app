@@ -59,5 +59,19 @@ public class BudgetStatus
 {
     public int DailyLimit { get; set; }
     public int UsedToday { get; set; }
+    public int ReservedToday { get; set; }
     public int RemainingToday { get; set; }
+}
+
+public class BudgetReservation
+{
+    public bool Accepted { get; set; }
+    public int ReservedTokens { get; set; }
+}
+
+public class SuggestionResult
+{
+    public List<string> Suggestions { get; set; } = new();
+    public int InputTokens { get; set; }
+    public int OutputTokens { get; set; }
 }

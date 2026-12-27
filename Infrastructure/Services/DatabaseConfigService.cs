@@ -7,13 +7,26 @@ namespace Nl2Sql.Infrastructure.Services;
 
 public class DatabaseConfigService : IDatabaseConfigService
 {
+    public const string MaskedConnectionString = "********";
+
     private readonly AppDbContext _context;
     private readonly IEncryptionService _encryptionService;
+    private readonly ISessionContextService _sessionService;
+    private readonly ISchemaService _schemaService;
+    private readonly SchemaSnapshotService _snapshots;
 
-    public DatabaseConfigService(AppDbContext context, IEncryptionService encryptionService)
+    public DatabaseConfigService(
+        AppDbContext context,
+        IEncryptionService encryptionService,
+        ISessionContextService sessionService,
+        ISchemaService schemaService,
+        SchemaSnapshotService snapshots)
     {
         _context = context;
         _encryptionService = encryptionService;
+        _sessionService = sessionService;
+        _schemaService = schemaService;
+        _snapshots = snapshots;
     }
 
     public async Task<IEnumerable<DatabaseConfig>> GetAllConfigsAsync(string userId)
@@ -59,14 +72,22 @@ public class DatabaseConfigService : IDatabaseConfigService
             .FirstOrDefaultAsync(c => c.Id == config.Id && c.UserId == userId)
             ?? throw new InvalidOperationException("Database configuration not found");
 
+        var connectionChanged = existing.Type != config.Type;
         existing.Name = config.Name;
         existing.Type = config.Type;
-        if (!string.IsNullOrWhiteSpace(config.ConnectionString) && !config.ConnectionString.Contains('*'))
+        if (!string.IsNullOrWhiteSpace(config.ConnectionString)
+            && !string.Equals(config.ConnectionString, MaskedConnectionString, StringComparison.Ordinal))
         {
             existing.ConnectionString = _encryptionService.Encrypt(config.ConnectionString);
+            connectionChanged = true;
         }
 
         await _context.SaveChangesAsync();
+
+        if (connectionChanged)
+        {
+            await InvalidateSchemaAsync(userId, config.Id);
+        }
     }
 
     public async Task DeleteConfigAsync(string userId, int id)
@@ -81,6 +102,14 @@ public class DatabaseConfigService : IDatabaseConfigService
         _context.LearningPreferences.RemoveRange(prefs);
         _context.DatabaseConfigs.Remove(config);
         await _context.SaveChangesAsync();
+        await InvalidateSchemaAsync(userId, id);
+    }
+
+    private async Task InvalidateSchemaAsync(string userId, int configId)
+    {
+        _sessionService.Clear(userId, configId);
+        _schemaService.Invalidate(userId, configId);
+        await _snapshots.DeleteAsync(userId, configId);
     }
 
     private DatabaseConfig ToPublic(DatabaseConfig config)
@@ -91,7 +120,7 @@ public class DatabaseConfigService : IDatabaseConfigService
             UserId = config.UserId,
             Name = config.Name,
             Type = config.Type,
-            ConnectionString = "********",
+            ConnectionString = MaskedConnectionString,
             CreatedAt = config.CreatedAt
         };
     }

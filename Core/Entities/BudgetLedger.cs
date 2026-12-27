@@ -8,4 +8,5 @@ public class BudgetLedger
     public int InputTokens { get; set; }
     public int OutputTokens { get; set; }
     public int RequestCount { get; set; }
+    public int ReservedTokens { get; set; }
 }

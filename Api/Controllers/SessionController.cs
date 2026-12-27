@@ -41,6 +41,7 @@ public class SessionController : ControllerBase
         _sessionService.Clear(userId, request.DatabaseConfigId);
         _schemaService.Invalidate(userId, request.DatabaseConfigId);
         await _snapshots.DeleteAsync(userId, request.DatabaseConfigId);
+        _sessionService.Clear(userId, request.DatabaseConfigId);
         return Ok(new { cleared = true });
     }
 }

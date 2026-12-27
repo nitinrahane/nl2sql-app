@@ -128,6 +128,7 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.EnsureCreated();
+    EnsureBudgetLedgerSchema(db);
 }
 
 app.UseMiddleware<ExceptionHandlingMiddleware>();
@@ -152,4 +153,34 @@ app.MapControllers();
 
 app.Run();
 
-public partial class Program { }
+public partial class Program
+{
+    private static void EnsureBudgetLedgerSchema(AppDbContext db)
+    {
+        var connection = db.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            connection.Open();
+        }
+
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA table_info(BudgetLedgers)";
+        var hasReservedTokens = false;
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                if (string.Equals(reader["name"]?.ToString(), "ReservedTokens", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasReservedTokens = true;
+                    break;
+                }
+            }
+        }
+
+        if (!hasReservedTokens)
+        {
+            db.Database.ExecuteSqlRaw("ALTER TABLE BudgetLedgers ADD COLUMN ReservedTokens INTEGER NOT NULL DEFAULT 0");
+        }
+    }
+}

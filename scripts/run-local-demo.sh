@@ -11,6 +11,8 @@
 #
 # If your portfolio still owns 5173, use:
 #   UI_PORT=5174 ./scripts/run-local-demo.sh
+# When Clerk is enabled on that port, also set:
+#   CLERK_AUTHORIZED_PARTY=http://localhost:5174
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -207,6 +209,7 @@ echo " UI:  http://localhost:$UI_PORT"
 echo " API: http://localhost:$API_PORT"
 echo " Open THAT URL (not an old portfolio tab)."
 echo " If portfolio still wins 5173: UI_PORT=5174 ./scripts/run-local-demo.sh"
+echo " With Clerk on 5174, also set CLERK_AUTHORIZED_PARTY=http://localhost:5174"
 echo " Press Ctrl+C to stop both."
 echo "============================================"
 echo ""

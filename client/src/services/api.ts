@@ -65,7 +65,7 @@ export interface QueryResult {
     rowCount: number;
     executionTimeMs: number;
     columns: string[];
-    totalRowCount: number;
+    totalRowCount: number | null;
     isTruncated: boolean;
 }
 

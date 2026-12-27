@@ -6,5 +6,5 @@ namespace Nl2Sql.Core.Interfaces;
 public interface IAIService
 {
     Task<AiQueryResponse> GenerateSqlAsync(string naturalLanguageQuery, SchemaInfo schemaInfo, DatabaseType dbType);
-    Task<List<string>> GenerateSuggestionsAsync(SchemaInfo schemaInfo, DatabaseType dbType);
+    Task<SuggestionResult> GenerateSuggestionsAsync(SchemaInfo schemaInfo, DatabaseType dbType);
 }

@@ -121,12 +121,22 @@ public class AgentOrchestrator : IAgentService
         try
         {
             var session = _sessionService.GetOrCreate(userId, databaseConfigId);
+            var generation = session.Generation;
             var schemaReused = session.Schema != null;
             if (session.Schema == null)
             {
-                session.Schema = await _schemaSnapshots.GetAsync(userId, databaseConfigId)
-                    ?? await DiscoverAndPersistSchema(userId, config);
-                _sessionService.Save(session);
+                var snapshot = await _schemaSnapshots.GetAsync(userId, databaseConfigId);
+                if (snapshot != null)
+                {
+                    session.Schema = snapshot;
+                    schemaReused = true;
+                }
+                else
+                {
+                    session.Schema = await DiscoverAndPersistSchema(userId, config, generation);
+                }
+                session.Generation = generation;
+                _sessionService.TrySave(session);
             }
 
             ctx.Schema = session.Schema;
@@ -140,14 +150,44 @@ public class AgentOrchestrator : IAgentService
 
             for (int iteration = 0; iteration < MaxLoopIterations; iteration++)
             {
-                if (!await _budgetService.HasCapacityAsync(userId))
+                var status = await _budgetService.GetStatusAsync(userId);
+                var estimatedInput = EstimateTokens(systemPrompt, tools, messages);
+                var maxOutput = Math.Min(8192, status.RemainingToday - estimatedInput);
+                if (maxOutput < 256)
                 {
                     throw new InvalidOperationException("Daily token budget is exhausted.");
                 }
 
-                var apiResponse = await CallClaude(systemPrompt, tools, messages);
-                RecordUsage(ctx, apiResponse);
-                await _budgetService.RecordAsync(userId, ctx.LastInputTokens, ctx.LastOutputTokens);
+                var reservedTokens = estimatedInput + maxOutput;
+                var reservation = await _budgetService.TryReserveAsync(userId, reservedTokens);
+                if (!reservation.Accepted)
+                {
+                    throw new InvalidOperationException("Daily token budget is exhausted.");
+                }
+
+                JsonElement apiResponse;
+                var settled = false;
+                var usageKnown = false;
+                try
+                {
+                    apiResponse = await CallClaude(systemPrompt, tools, messages, maxOutput);
+                    RecordUsage(ctx, apiResponse);
+                    usageKnown = true;
+                    await _budgetService.SettleAsync(userId, reservation.ReservedTokens, ctx.LastInputTokens, ctx.LastOutputTokens);
+                    settled = true;
+                }
+                catch
+                {
+                    if (!settled)
+                    {
+                        await _budgetService.SettleAsync(
+                            userId,
+                            reservation.ReservedTokens,
+                            usageKnown ? ctx.LastInputTokens : 0,
+                            usageKnown ? ctx.LastOutputTokens : 0);
+                    }
+                    throw;
+                }
                 var contentArray = apiResponse.GetProperty("content");
                 var stopReason = apiResponse.GetProperty("stop_reason").GetString();
 
@@ -238,7 +278,8 @@ public class AgentOrchestrator : IAgentService
             session.LastResultSummary = response.Results == null
                 ? null
                 : $"Last result had {response.Results.RowCount} row(s) and columns: {string.Join(", ", response.Results.Columns)}";
-            _sessionService.Save(session);
+            session.Generation = generation;
+            _sessionService.TrySave(session);
 
             await _auditService.WriteAsync(new Nl2Sql.Core.Entities.AuditEvent
             {
@@ -326,9 +367,9 @@ public class AgentOrchestrator : IAgentService
                 return WrapUntrusted("schema", FormatSchemaForAgent(ctx.Schema));
             }
 
-            ctx.Schema = await DiscoverAndPersistSchema(userId, config);
+            ctx.Schema = await DiscoverAndPersistSchema(userId, config, session.Generation);
             session.Schema = ctx.Schema;
-            _sessionService.Save(session);
+            _sessionService.TrySave(session);
             ctx.SafetyChecks.Add("schema_discovered");
             ctx.Steps.Add(new AgentStep
             {
@@ -473,12 +514,12 @@ public class AgentOrchestrator : IAgentService
         return new List<string>();
     }
 
-    private async Task<JsonElement> CallClaude(string systemPrompt, object[] tools, List<object> messages)
+    private async Task<JsonElement> CallClaude(string systemPrompt, object[] tools, List<object> messages, int maxTokens)
     {
         var requestBody = new
         {
             model = _model,
-            max_tokens = 8192,
+            max_tokens = maxTokens,
             system = systemPrompt,
             tools,
             messages
@@ -613,7 +654,7 @@ SAFETY:
                                 chartType = new
                                 {
                                     type = "string",
-                                    @enum = new[] { "Bar", "Line", "Pie", "Area", "Table" },
+                                    @enum = new[] { "Bar", "Line", "Pie", "Area", "Table", "Scatter", "Heatmap", "KPI", "3D" },
                                     description = "The recommended chart type"
                                 },
                                 xAxisColumn = new { type = "string", description = "Result column for the X axis" },
@@ -679,7 +720,11 @@ SAFETY:
         var sb = new StringBuilder();
         sb.AppendLine($"Query returned {result.RowCount} row(s) in {result.ExecutionTimeMs}ms.");
         if (result.IsTruncated)
-            sb.AppendLine($"(Results truncated. Showing {result.RowCount} of {result.TotalRowCount} total rows.)");
+        {
+            sb.AppendLine(result.TotalRowCount is int total
+                ? $"(Results truncated. Showing {result.RowCount} of {total} total rows.)"
+                : $"(Results truncated. Showing the first {result.RowCount} rows. The full total is unknown.)");
+        }
 
         sb.AppendLine($"Columns: {string.Join(", ", result.Columns)}");
         sb.AppendLine();
@@ -698,11 +743,17 @@ SAFETY:
         return sb.ToString();
     }
 
-    private async Task<SchemaInfo> DiscoverAndPersistSchema(string userId, DatabaseConfig config)
+    private async Task<SchemaInfo> DiscoverAndPersistSchema(string userId, DatabaseConfig config, long generation)
     {
         var schema = await _schemaService.GetSchemaInfoAsync(config);
-        await _schemaSnapshots.SaveAsync(userId, config.Id, schema);
+        await _schemaSnapshots.SaveAsync(userId, config.Id, schema, generation);
         return schema;
+    }
+
+    private static int EstimateTokens(string systemPrompt, object[] tools, List<object> messages)
+    {
+        var payload = JsonSerializer.Serialize(new { systemPrompt, tools, messages });
+        return Math.Max(256, payload.Length / 3);
     }
 
     private static void RecordUsage(AgentContext ctx, JsonElement apiResponse)

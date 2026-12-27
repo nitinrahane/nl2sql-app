@@ -20,6 +20,7 @@ interface ChatMessage {
     error?: string;
     isLoading?: boolean;
     timestamp: Date;
+    databaseConfigId?: number;
 }
 
 export function HomePage() {
@@ -34,6 +35,7 @@ export function HomePage() {
     const dropdownRef = useRef<HTMLDivElement>(null);
     const queryClient = useQueryClient();
     const [refreshing, setRefreshing] = useState(false);
+    const [refreshError, setRefreshError] = useState<string | null>(null);
 
     const { data: configs } = useQuery({
         queryKey: ['configs'],
@@ -99,8 +101,8 @@ export function HomePage() {
         const msgId = Date.now().toString();
         setMessages(prev => [
             ...prev,
-            { id: msgId + '-user', type: 'user', query: queryText, timestamp: new Date() },
-            { id: msgId + '-assistant', type: 'assistant', isLoading: true, timestamp: new Date() },
+            { id: msgId + '-user', type: 'user', query: queryText, timestamp: new Date(), databaseConfigId: selectedConfigId },
+            { id: msgId + '-assistant', type: 'assistant', isLoading: true, timestamp: new Date(), databaseConfigId: selectedConfigId },
         ]);
         setQuery('');
 
@@ -123,11 +125,14 @@ export function HomePage() {
     const handleRefresh = async () => {
         if (!selectedConfigId) return;
         setRefreshing(true);
+        setRefreshError(null);
         try {
             await api.refreshSession(selectedConfigId);
             setMessages([]);
             await queryClient.invalidateQueries({ queryKey: ['schema', selectedConfigId] });
             await queryClient.invalidateQueries({ queryKey: ['suggestions', selectedConfigId] });
+        } catch (err) {
+            setRefreshError(err instanceof Error ? err.message : 'Refresh failed.');
         } finally {
             setRefreshing(false);
         }
@@ -221,6 +226,12 @@ export function HomePage() {
                     </div>
                 </div>
 
+                {refreshError && (
+                    <div className="px-4 py-2 text-xs text-red-700 bg-red-50 border-b border-red-100">
+                        {refreshError}
+                    </div>
+                )}
+
                 {/* Messages */}
                 <div className="flex-1 overflow-y-auto scrollbar-thin">
                     {messages.length === 0 ? (
@@ -233,7 +244,7 @@ export function HomePage() {
                                     message={msg}
                                     copiedId={copiedId}
                                     onCopy={handleCopy}
-                                    databaseConfigId={selectedConfigId}
+                                    databaseConfigId={msg.databaseConfigId ?? selectedConfigId}
                                 />
                             ))}
                             <div ref={messagesEndRef} />

@@ -22,12 +22,15 @@ public class BudgetService : IBudgetService
 
     public async Task<BudgetStatus> GetStatusAsync(string userId)
     {
-        var used = await GetUsedAsync(userId);
+        var ledger = await GetLedgerAsync(userId);
+        var used = ledger == null ? 0 : ledger.InputTokens + ledger.OutputTokens;
+        var reserved = ledger?.ReservedTokens ?? 0;
         return new BudgetStatus
         {
             DailyLimit = _dailyLimit,
             UsedToday = used,
-            RemainingToday = Math.Max(0, _dailyLimit - used)
+            ReservedToday = reserved,
+            RemainingToday = Math.Max(0, _dailyLimit - used - reserved)
         };
     }
 
@@ -39,28 +42,77 @@ public class BudgetService : IBudgetService
 
     public async Task RecordAsync(string userId, int inputTokens, int outputTokens)
     {
-        var day = DateOnly.FromDateTime(DateTime.UtcNow);
-        var ledger = await _context.BudgetLedgers
-            .FirstOrDefaultAsync(b => b.UserId == userId && b.Day == day);
+        await SettleAsync(userId, 0, inputTokens, outputTokens);
+    }
 
-        if (ledger == null)
+    public async Task<BudgetReservation> TryReserveAsync(string userId, int requestedTokens)
+    {
+        requestedTokens = Math.Max(1, requestedTokens);
+        await EnsureLedgerAsync(userId);
+        var day = Today();
+
+        var updated = await _context.BudgetLedgers
+            .Where(b => b.UserId == userId && b.Day == day
+                && b.InputTokens + b.OutputTokens + b.ReservedTokens + requestedTokens <= _dailyLimit)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(b => b.ReservedTokens, b => b.ReservedTokens + requestedTokens));
+
+        return new BudgetReservation
         {
-            ledger = new BudgetLedger { UserId = userId, Day = day };
-            _context.BudgetLedgers.Add(ledger);
+            Accepted = updated == 1,
+            ReservedTokens = updated == 1 ? requestedTokens : 0
+        };
+    }
+
+    public async Task SettleAsync(string userId, int reservedTokens, int inputTokens, int outputTokens)
+    {
+        reservedTokens = Math.Max(0, reservedTokens);
+        inputTokens = Math.Max(0, inputTokens);
+        outputTokens = Math.Max(0, outputTokens);
+        await EnsureLedgerAsync(userId);
+        var day = Today();
+        var counted = inputTokens + outputTokens > 0 ? 1 : 0;
+
+        await _context.BudgetLedgers
+            .Where(b => b.UserId == userId && b.Day == day)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(b => b.ReservedTokens, b => b.ReservedTokens > reservedTokens ? b.ReservedTokens - reservedTokens : 0)
+                .SetProperty(b => b.InputTokens, b => b.InputTokens + inputTokens)
+                .SetProperty(b => b.OutputTokens, b => b.OutputTokens + outputTokens)
+                .SetProperty(b => b.RequestCount, b => b.RequestCount + counted));
+    }
+
+    private async Task EnsureLedgerAsync(string userId)
+    {
+        var day = Today();
+        if (await _context.BudgetLedgers.AnyAsync(b => b.UserId == userId && b.Day == day))
+        {
+            return;
         }
 
-        ledger.InputTokens += Math.Max(0, inputTokens);
-        ledger.OutputTokens += Math.Max(0, outputTokens);
-        ledger.RequestCount += 1;
-        await _context.SaveChangesAsync();
+        _context.BudgetLedgers.Add(new BudgetLedger
+        {
+            UserId = userId,
+            Day = day
+        });
+
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            _context.ChangeTracker.Clear();
+        }
     }
 
-    private async Task<int> GetUsedAsync(string userId)
+    private async Task<BudgetLedger?> GetLedgerAsync(string userId)
     {
-        var day = DateOnly.FromDateTime(DateTime.UtcNow);
-        var ledger = await _context.BudgetLedgers
+        var day = Today();
+        return await _context.BudgetLedgers
             .AsNoTracking()
             .FirstOrDefaultAsync(b => b.UserId == userId && b.Day == day);
-        return ledger == null ? 0 : ledger.InputTokens + ledger.OutputTokens;
     }
+
+    private static DateOnly Today() => DateOnly.FromDateTime(DateTime.UtcNow);
 }

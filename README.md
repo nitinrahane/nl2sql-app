@@ -44,6 +44,8 @@ Outside Development, the API refuses to start without Clerk authority and at lea
 
 ## Quick local demo
 
+Rerunning the demo resets the `datalens_demo` database. The seed drops and recreates `customers`, `products`, `orders`, and `order_items`, so save any rows you added manually before running it again.
+
 ```bash
 export ANTHROPIC_API_KEY='sk-ant-...'
 ./scripts/run-local-demo.sh

@@ -16,16 +16,29 @@ const CHART_COLORS = [
     '#eab308', '#22c55e', '#14b8a6', '#06b6d4', '#3b82f6',
 ];
 
+function isBlank(value: unknown): boolean {
+    return value === null || value === undefined || value === '';
+}
+
+function isNumericValue(value: unknown): boolean {
+    if (typeof value === 'number') return Number.isFinite(value);
+    if (typeof value !== 'string') return false;
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    return /^-?(?:\d+|\d*\.\d+)$/.test(trimmed) && Number.isFinite(Number(trimmed));
+}
+
 function toNumber(value: unknown): number {
-    if (typeof value === 'number' && Number.isFinite(value)) return value;
-    const parsed = parseFloat(String(value ?? ''));
-    return Number.isFinite(parsed) ? parsed : 0;
+    if (!isNumericValue(value)) return 0;
+    return typeof value === 'number' ? value : Number(String(value).trim());
 }
 
 function numericColumns(result: QueryResult): string[] {
     if (!result.data.length) return [];
-    const first = result.data[0];
-    return result.columns.filter(col => typeof first[col] === 'number' || Number.isFinite(parseFloat(String(first[col] ?? ''))));
+    return result.columns.filter(col => {
+        const values = result.data.map(row => row[col]).filter(value => !isBlank(value));
+        return values.length > 0 && values.every(isNumericValue);
+    });
 }
 
 export function ChartViewer({ result, recommendation, chartType }: ChartViewerProps) {
@@ -82,14 +95,18 @@ export function ChartViewer({ result, recommendation, chartType }: ChartViewerPr
     if (type === 'scatter') {
         const nums = numericColumns(result);
         if (nums.length < 2) return <EmptyChart message="Scatter needs two numeric columns." />;
-        const points = result.data.map(row => ({ x: toNumber(row[nums[0]]), y: toNumber(row[nums[1]]) }));
+        const recommendedX = nums.includes(axes.x) ? axes.x : null;
+        const recommendedY = axes.y.find(col => nums.includes(col) && col !== recommendedX) ?? null;
+        const xCol = recommendedX && recommendedY ? recommendedX : nums[0];
+        const yCol = recommendedX && recommendedY ? recommendedY : nums[1];
+        const points = result.data.map(row => ({ x: toNumber(row[xCol]), y: toNumber(row[yCol]) }));
         return (
             <div className="h-[350px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                     <ScatterChart>
                         <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-                        <XAxis dataKey="x" name={nums[0]} tick={{ fontSize: 11 }} />
-                        <YAxis dataKey="y" name={nums[1]} tick={{ fontSize: 11 }} />
+                        <XAxis type="number" dataKey="x" name={xCol} tick={{ fontSize: 11 }} />
+                        <YAxis type="number" dataKey="y" name={yCol} tick={{ fontSize: 11 }} />
                         <ZAxis range={[40, 40]} />
                         <Tooltip cursor={{ strokeDasharray: '3 3' }} />
                         <Scatter data={points} fill="#6366f1" />
@@ -246,15 +263,19 @@ function Bars3D({ result, x, y, title }: { result: QueryResult; x: string; y?: s
 
         const rows = result.data.slice(0, 12);
         const values = rows.map(row => toNumber(row[valueCol]));
-        const max = Math.max(...values, 1);
+        const min = Math.min(0, ...values);
+        const max = Math.max(0, ...values);
+        const span = Math.max(max - min, 1);
+        const plotHeight = height - 110;
+        const baseline = 36 + ((max - 0) / span) * plotHeight;
         const gap = 16;
         const barWidth = Math.max(18, (width - 80) / rows.length - gap);
 
         rows.forEach((row, index) => {
             const value = values[index];
-            const barHeight = (value / max) * (height - 110);
+            const barHeight = (Math.abs(value) / span) * plotHeight;
             const left = 40 + index * (barWidth + gap);
-            const top = height - 56 - barHeight;
+            const top = value >= 0 ? baseline - barHeight : baseline;
             const depth = 10;
 
             ctx.fillStyle = '#4f46e5';
@@ -267,7 +288,7 @@ function Bars3D({ result, x, y, title }: { result: QueryResult; x: string; y?: s
             ctx.fill();
 
             ctx.fillStyle = '#6366f1';
-            ctx.fillRect(left, top, barWidth, barHeight);
+            ctx.fillRect(left, top, barWidth, Math.max(barHeight, 1));
 
             ctx.fillStyle = '#4338ca';
             ctx.beginPath();

@@ -39,13 +39,15 @@ public class SchemaController : ControllerBase
 
         try
         {
-            var session = _sessionService.GetOrCreate(_currentUser.UserId, configId);
-            if (!refresh && session.Schema != null) return Ok(session.Schema);
+            var userId = _currentUser.UserId;
+            var generation = _sessionService.CurrentGeneration(userId, configId);
+            var session = _sessionService.GetOrCreate(userId, configId);
+            if (!refresh && session.Schema != null && session.Generation == generation) return Ok(session.Schema);
 
             SchemaInfo schema;
             if (!refresh)
             {
-                schema = await _snapshots.GetAsync(_currentUser.UserId, configId)
+                schema = await _snapshots.GetAsync(userId, configId)
                     ?? await _schemaService.GetSchemaInfoAsync(config);
             }
             else
@@ -53,9 +55,23 @@ public class SchemaController : ControllerBase
                 schema = await _schemaService.GetSchemaInfoAsync(config, refresh: true);
             }
 
-            await _snapshots.SaveAsync(_currentUser.UserId, configId, schema);
+            if (_sessionService.CurrentGeneration(userId, configId) != generation)
+            {
+                return Conflict(new { error = "Schema context was refreshed. Retry the request.", errorCode = "schema_refreshed" });
+            }
+
+            var saved = await _snapshots.SaveAsync(userId, configId, schema, generation);
+            if (!saved)
+            {
+                return Conflict(new { error = "Schema context was refreshed. Retry the request.", errorCode = "schema_refreshed" });
+            }
+
             session.Schema = schema;
-            _sessionService.Save(session);
+            session.Generation = generation;
+            if (!_sessionService.TrySave(session))
+            {
+                return Conflict(new { error = "Schema context was refreshed. Retry the request.", errorCode = "schema_refreshed" });
+            }
             return Ok(schema);
         }
         catch (Exception)

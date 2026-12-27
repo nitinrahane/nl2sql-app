@@ -13,6 +13,7 @@ export function SchemaExplorer({ configId, onClose }: SchemaExplorerProps) {
     const [search, setSearch] = useState('');
     const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
     const [refreshing, setRefreshing] = useState(false);
+    const [refreshError, setRefreshError] = useState<string | null>(null);
     const queryClient = useQueryClient();
 
     const { data: schema, isLoading, error } = useQuery({
@@ -23,10 +24,14 @@ export function SchemaExplorer({ configId, onClose }: SchemaExplorerProps) {
 
     const handleRefresh = async () => {
         setRefreshing(true);
+        setRefreshError(null);
         try {
             await api.refreshSession(configId);
             const fresh = await api.getSchema(configId, true);
             queryClient.setQueryData(['schema', configId], fresh);
+            await queryClient.invalidateQueries({ queryKey: ['suggestions', configId] });
+        } catch (err) {
+            setRefreshError(err instanceof Error ? err.message : 'Schema refresh failed.');
         } finally {
             setRefreshing(false);
         }
@@ -85,9 +90,9 @@ export function SchemaExplorer({ configId, onClose }: SchemaExplorerProps) {
                         <Loader2 className="h-5 w-5 animate-spin text-brand-500" />
                     </div>
                 )}
-                {error && (
+                {(error || refreshError) && (
                     <div className="p-4 text-xs text-red-600">
-                        Failed to load schema. Make sure the database connection is active.
+                        {refreshError || 'Failed to load schema. Make sure the database connection is active.'}
                     </div>
                 )}
                 {schema && (
