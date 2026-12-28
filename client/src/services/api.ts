@@ -199,12 +199,9 @@ export const api = {
         const response = await apiClient.post<TestConnectionResponse>(`/DatabaseConfig/${id}/test`);
         return response.data;
     },
-    getSchema: async (configId: number, refresh = false): Promise<SchemaInfo> => {
-        const response = await apiClient.get<SchemaInfo>(`/Schema/${configId}`, { params: { refresh } });
+    getSchema: async (configId: number): Promise<SchemaInfo> => {
+        const response = await apiClient.get<SchemaInfo>(`/Schema/${configId}`);
         return response.data;
-    },
-    refreshSession: async (databaseConfigId: number): Promise<void> => {
-        await apiClient.post('/Session/refresh', { databaseConfigId });
     },
     getSuggestions: async (databaseConfigId: number): Promise<string[]> => {
         const response = await apiClient.post<string[]>('/Query/suggest', {

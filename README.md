@@ -7,7 +7,7 @@ Natural-language database explorer. Claude discovers schema, generates read-only
 - **Clerk authentication**: the React app uses `@clerk/react`; the API validates Clerk JWTs and the `azp` claim
 - **Agentic NL→SQL**: `POST /api/Agent/ask` runs a Claude tool-use loop
 - **Per-user data**: connections and schema snapshots are scoped to the signed-in Clerk user
-- **Session context**: discovered schema is reused until the user refreshes context
+- **Session context**: each database keeps its discovered schema until that connection is deleted
 - **Daily token budget**, audit events without questions, SQL text, or result rows
 - **Visualization switcher**: table, KPI, bar, line, area, pie, scatter, heatmap, and 3D
 - **Learning**: chart choices are remembered per user and database
@@ -15,7 +15,7 @@ Natural-language database explorer. Claude discovers schema, generates read-only
 
 ## Data retention
 
-The app stores encrypted connection strings, schema snapshots, audit metadata, budget counters, and chart preferences. Query result rows, cell values, and exports are not persisted. The current answer stays in the browser and in-memory session until refresh.
+The app stores encrypted connection strings, schema snapshots, audit metadata, budget counters, and chart preferences. Query result rows, cell values, and exports are not persisted. Each connection keeps its schema until that connection is deleted, or until its connection string or database type changes.
 
 ## Tech stack
 

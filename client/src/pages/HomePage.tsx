@@ -8,7 +8,7 @@ import {
     Send, Loader2, Sparkles, Table as TableIcon, BarChart3, Code2,
     Copy, Check, AlertCircle, Database, ChevronDown, Lightbulb,
     PanelRightOpen, PanelRightClose, Clock, Trash2, CheckCircle2,
-    XCircle, Shield, ChevronRight, Zap, Brain, Search, RefreshCw
+    XCircle, Shield, ChevronRight, Zap, Brain, Search
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 
@@ -34,8 +34,6 @@ export function HomePage() {
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const dropdownRef = useRef<HTMLDivElement>(null);
     const queryClient = useQueryClient();
-    const [refreshing, setRefreshing] = useState(false);
-    const [refreshError, setRefreshError] = useState<string | null>(null);
 
     const { data: configs } = useQuery({
         queryKey: ['configs'],
@@ -122,22 +120,6 @@ export function HomePage() {
         setTimeout(() => setCopiedId(null), 2000);
     };
 
-    const handleRefresh = async () => {
-        if (!selectedConfigId) return;
-        setRefreshing(true);
-        setRefreshError(null);
-        try {
-            await api.refreshSession(selectedConfigId);
-            setMessages([]);
-            await queryClient.invalidateQueries({ queryKey: ['schema', selectedConfigId] });
-            await queryClient.invalidateQueries({ queryKey: ['suggestions', selectedConfigId] });
-        } catch (err) {
-            setRefreshError(err instanceof Error ? err.message : 'Refresh failed.');
-        } finally {
-            setRefreshing(false);
-        }
-    };
-
     return (
         <div className="h-full flex">
             <div className="flex-1 flex flex-col h-full min-h-0">
@@ -197,15 +179,6 @@ export function HomePage() {
                                 <Trash2 className="h-3 w-3" /> Clear
                             </button>
                         )}
-                        {selectedConfigId && (
-                            <button
-                                onClick={handleRefresh}
-                                disabled={refreshing}
-                                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-md transition-colors disabled:opacity-50"
-                            >
-                                <RefreshCw className={cn("h-3 w-3", refreshing && "animate-spin")} /> Refresh context
-                            </button>
-                        )}
                     </div>
                     <div className="flex items-center gap-2">
                         <div className="flex items-center gap-1 px-2 py-1 bg-brand-50 text-brand-700 rounded-md text-[10px] font-semibold uppercase tracking-wider">
@@ -225,12 +198,6 @@ export function HomePage() {
                         </button>
                     </div>
                 </div>
-
-                {refreshError && (
-                    <div className="px-4 py-2 text-xs text-red-700 bg-red-50 border-b border-red-100">
-                        {refreshError}
-                    </div>
-                )}
 
                 {/* Messages */}
                 <div className="flex-1 overflow-y-auto scrollbar-thin">

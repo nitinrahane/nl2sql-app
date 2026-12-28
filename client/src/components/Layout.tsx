@@ -82,7 +82,7 @@ export function Layout() {
                     <div className="flex items-center justify-between px-2 gap-2">
                         <div className="flex items-center gap-2 text-xs text-gray-400 min-w-0">
                             <Database className="h-3.5 w-3.5 shrink-0" />
-                            <span>Schema until refresh</span>
+                            <span>Kept until deleted</span>
                         </div>
                         {clerkEnabled ? <UserButton /> : <span className="text-[11px] text-amber-700 shrink-0">Local dev</span>}
                     </div>

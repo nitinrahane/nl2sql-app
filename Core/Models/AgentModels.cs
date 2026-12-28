@@ -44,11 +44,6 @@ public class AgentMetadata
     public int TokensRemainingToday { get; set; }
 }
 
-public class SessionRefreshRequest
-{
-    public int DatabaseConfigId { get; set; }
-}
-
 public class LearningFeedbackRequest
 {
     public int DatabaseConfigId { get; set; }
