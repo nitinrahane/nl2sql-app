@@ -14,15 +14,25 @@ public static class SqlLimitEnforcer
 
         return databaseType == DatabaseType.SqlServer
             ? ApplySqlServer(trimmed, maxRows)
-            : ApplyLimitClause(trimmed, maxRows);
+            : ApplyLimitClause(trimmed, maxRows, databaseType);
     }
 
-    private static string ApplyLimitClause(string sql, int maxRows)
+    public static string ApplyForExecution(string sql, DatabaseType databaseType)
     {
-        if (TryFindTopLevelNumber(sql, "LIMIT", out var start, out var length, out var value))
+        if (TryGetExplicitLimit(sql, databaseType, out var limit) && limit <= MaxRows)
+            return Apply(sql, databaseType, MaxRows);
+
+        return Apply(sql, databaseType, MaxRows + 1);
+    }
+
+    private static string ApplyLimitClause(string sql, int maxRows, DatabaseType databaseType)
+    {
+        if (TryFindLimit(sql, databaseType, out var start, out var length, out var value, out var present))
         {
-            if (value > maxRows)
+            if (present && value > maxRows)
                 return sql[..start] + maxRows + sql[(start + length)..];
+            if (present)
+                return sql;
             return sql;
         }
 
@@ -38,6 +48,9 @@ public static class SqlLimitEnforcer
 
     private static string ApplySqlServer(string sql, int maxRows)
     {
+        if (HasTopLevelSetOperator(sql))
+            return LimitSqlServerSet(sql, maxRows);
+
         var index = SkipWhitespace(sql, 0);
         if (!StartsWithWord(sql, index, "SELECT"))
             return sql;
@@ -50,14 +63,8 @@ public static class SqlLimitEnforcer
 
         if (StartsWithWord(sql, index, "TOP"))
         {
-            var numberStart = SkipWhitespace(sql, index + "TOP".Length);
-            var parenthesized = numberStart < sql.Length && sql[numberStart] == '(';
-            if (parenthesized)
-                numberStart = SkipWhitespace(sql, numberStart + 1);
-
-            if (TryReadNumber(sql, numberStart, out var length, out var value) && value > maxRows)
-                return sql[..numberStart] + maxRows + sql[(numberStart + length)..];
-
+            if (TryReadTopCount(sql, index, out var start, out var length, out var value) && value > maxRows)
+                return sql[..start] + maxRows + sql[(start + length)..];
             return sql;
         }
 
@@ -68,36 +75,117 @@ public static class SqlLimitEnforcer
             return sql;
         }
 
+        if (HasTopLevelKeyword(sql, "OFFSET"))
+            return sql + " FETCH NEXT " + maxRows + " ROWS ONLY";
+
         return sql[..index] + "TOP " + maxRows + " " + sql[index..];
     }
 
-    private static bool TryFindTopLevelNumber(string sql, string keyword, out int start, out int length, out int value)
+    private static string LimitSqlServerSet(string sql, int maxRows)
+    {
+        if (TryFindFetchNumber(sql, out var start, out var length, out var value))
+        {
+            if (value > maxRows)
+                return sql[..start] + maxRows + sql[(start + length)..];
+            return sql;
+        }
+
+        if (HasTopLevelKeyword(sql, "ORDER"))
+            return sql + " OFFSET 0 ROWS FETCH NEXT " + maxRows + " ROWS ONLY";
+
+        return "SELECT TOP " + maxRows + " * FROM (" + sql + ") AS datalens_row_cap";
+    }
+
+    private static bool TryGetExplicitLimit(string sql, DatabaseType databaseType, out int limit)
+    {
+        limit = 0;
+        var trimmed = sql.Trim().TrimEnd(';').Trim();
+        if (databaseType == DatabaseType.SqlServer)
+        {
+            var index = SkipWhitespace(trimmed, 0);
+            if (StartsWithWord(trimmed, index, "SELECT"))
+            {
+                index = SkipWhitespace(trimmed, index + "SELECT".Length);
+                if (StartsWithWord(trimmed, index, "DISTINCT") || StartsWithWord(trimmed, index, "ALL"))
+                    index = SkipWhitespace(trimmed, index + (StartsWithWord(trimmed, index, "DISTINCT") ? "DISTINCT".Length : "ALL".Length));
+                if (StartsWithWord(trimmed, index, "TOP") && TryReadTopCount(trimmed, index, out _, out _, out limit))
+                    return true;
+            }
+        }
+        else if (TryFindLimit(trimmed, databaseType, out _, out _, out limit, out var present) && present)
+        {
+            return true;
+        }
+
+        return TryFindFetchNumber(trimmed, out _, out _, out limit);
+    }
+
+    private static bool TryFindLimit(string sql, DatabaseType databaseType, out int start, out int length, out int value, out bool present)
     {
         start = 0;
         length = 0;
         value = 0;
+        present = false;
         foreach (var token in Scan(sql))
         {
-            if (token.Depth != 0 || !token.Text.Equals(keyword, StringComparison.OrdinalIgnoreCase))
+            if (token.Depth != 0 || !token.Text.Equals("LIMIT", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            var numberStart = SkipWhitespace(sql, token.End);
-            if (StartsWithWord(sql, numberStart, "ALL"))
+            present = true;
+            var cursor = SkipWhitespace(sql, token.End);
+            if (cursor < sql.Length && sql[cursor] == '(')
+                cursor = SkipWhitespace(sql, cursor + 1);
+
+            if (StartsWithWord(sql, cursor, "ALL"))
             {
-                start = numberStart;
+                start = cursor;
                 length = 3;
                 value = int.MaxValue;
                 return true;
             }
 
-            if (TryReadNumber(sql, numberStart, out length, out value))
-            {
-                start = numberStart;
+            if (!TryReadNumber(sql, cursor, out length, out value))
                 return true;
+
+            start = cursor;
+            if (databaseType == DatabaseType.MySql)
+            {
+                var afterFirst = SkipWhitespace(sql, cursor + length);
+                if (afterFirst < sql.Length && sql[afterFirst] == ',')
+                {
+                    var countStart = SkipWhitespace(sql, afterFirst + 1);
+                    if (countStart < sql.Length && sql[countStart] == '(')
+                        countStart = SkipWhitespace(sql, countStart + 1);
+                    if (TryReadNumber(sql, countStart, out length, out value))
+                        start = countStart;
+                }
             }
+
+            return true;
         }
 
         return false;
+    }
+
+    private static bool TryReadTopCount(string sql, int topIndex, out int start, out int length, out int value)
+    {
+        start = 0;
+        length = 0;
+        value = 0;
+        var cursor = SkipWhitespace(sql, topIndex + "TOP".Length);
+        if (cursor < sql.Length && sql[cursor] == '(')
+            cursor = SkipWhitespace(sql, cursor + 1);
+        if (!TryReadNumber(sql, cursor, out length, out value))
+            return false;
+
+        var after = SkipWhitespace(sql, cursor + length);
+        if (after < sql.Length && sql[after] == ')')
+            after = SkipWhitespace(sql, after + 1);
+        if (StartsWithWord(sql, after, "PERCENT"))
+            return false;
+
+        start = cursor;
+        return true;
     }
 
     private static bool TryFindFetchNumber(string sql, out int start, out int length, out int value)
@@ -105,26 +193,30 @@ public static class SqlLimitEnforcer
         start = 0;
         length = 0;
         value = 0;
-        var tokens = Scan(sql);
-        for (var i = 0; i < tokens.Count; i++)
+        foreach (var token in Scan(sql))
         {
-            if (tokens[i].Depth != 0 || !tokens[i].Text.Equals("FETCH", StringComparison.OrdinalIgnoreCase))
+            if (token.Depth != 0 || !token.Text.Equals("FETCH", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            for (var j = i + 1; j < tokens.Count && j <= i + 3; j++)
+            var cursor = SkipWhitespace(sql, token.End);
+            if (StartsWithWord(sql, cursor, "FIRST") || StartsWithWord(sql, cursor, "NEXT"))
+                cursor = SkipWhitespace(sql, cursor + (StartsWithWord(sql, cursor, "FIRST") ? "FIRST".Length : "NEXT".Length));
+
+            if (TryReadNumber(sql, cursor, out length, out value))
             {
-                if (tokens[j].Depth != 0)
-                    break;
-                if (TryReadNumber(sql, tokens[j].Start, out length, out value))
-                {
-                    start = tokens[j].Start;
-                    return true;
-                }
+                start = cursor;
+                return true;
             }
         }
 
         return false;
     }
+
+    private static bool HasTopLevelSetOperator(string sql) =>
+        HasTopLevelKeyword(sql, "UNION") || HasTopLevelKeyword(sql, "INTERSECT") || HasTopLevelKeyword(sql, "EXCEPT");
+
+    private static bool HasTopLevelKeyword(string sql, string keyword) =>
+        Scan(sql).Any(token => token.Depth == 0 && token.Text.Equals(keyword, StringComparison.OrdinalIgnoreCase));
 
     private static List<SqlToken> Scan(string sql)
     {
@@ -149,6 +241,12 @@ public static class SqlLimitEnforcer
             if (c == '[')
             {
                 i = SkipQuoted(sql, i, ']');
+                continue;
+            }
+
+            if (c == '$')
+            {
+                i = SkipDollar(sql, i);
                 continue;
             }
 
@@ -180,6 +278,20 @@ public static class SqlLimitEnforcer
         }
 
         return tokens;
+    }
+
+    private static int SkipDollar(string sql, int index)
+    {
+        var start = index;
+        index++;
+        while (index < sql.Length && (char.IsLetterOrDigit(sql[index]) || sql[index] == '_'))
+            index++;
+        if (index >= sql.Length || sql[index] != '$')
+            return start + 1;
+
+        var delimiter = sql[start..(index + 1)];
+        var close = sql.IndexOf(delimiter, index + 1, StringComparison.Ordinal);
+        return close < 0 ? sql.Length : close + delimiter.Length;
     }
 
     private static int SkipQuoted(string sql, int index, char closer)

@@ -8,16 +8,35 @@ DB_NAME="${LARGE_DB_NAME:-datalens_large}"
 DB_USER="${LARGE_DB_USER:-datalens}"
 DB_PASSWORD="${LARGE_DB_PASSWORD:-datalens}"
 
+if [[ "$DB_NAME" != "datalens_large" && "${CONFIRM_LARGE_SEED:-}" != "yes" ]]; then
+  echo "Refusing to reset schemas in ${DB_NAME}. Use datalens_large or set CONFIRM_LARGE_SEED=yes."
+  exit 1
+fi
+
+sql_literal() {
+  printf "'%s'" "${1//\'/\'\'}"
+}
+
+sql_ident() {
+  printf '"%s"' "${1//\"/\"\"}"
+}
+
+DB_IDENT="$(sql_ident "$DB_NAME")"
+USER_IDENT="$(sql_ident "$DB_USER")"
+PASSWORD_LITERAL="$(sql_literal "$DB_PASSWORD")"
+DB_LITERAL="$(sql_literal "$DB_NAME")"
+USER_LITERAL="$(sql_literal "$DB_USER")"
+
 sudo -u postgres psql -v ON_ERROR_STOP=1 <<SQL
 DO \$\$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${DB_USER}') THEN
-    CREATE ROLE ${DB_USER} LOGIN PASSWORD '${DB_PASSWORD}';
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${USER_LITERAL}) THEN
+    CREATE ROLE ${USER_IDENT} LOGIN PASSWORD ${PASSWORD_LITERAL};
   END IF;
 END
 \$\$;
-SELECT 'CREATE DATABASE ${DB_NAME} OWNER ${DB_USER}'
-WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '${DB_NAME}')\gexec
+SELECT 'CREATE DATABASE ${DB_IDENT} OWNER ${USER_IDENT}'
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = ${DB_LITERAL})\gexec
 SQL
 
 sudo -u postgres psql -d "$DB_NAME" -v ON_ERROR_STOP=1 <<'SQL'
@@ -126,10 +145,13 @@ BEGIN
   END LOOP;
 END $$;
 
-GRANT CONNECT ON DATABASE datalens_large TO datalens;
-GRANT USAGE ON SCHEMA sales, catalog, crm, finance, ops, hr TO datalens;
-GRANT SELECT ON ALL TABLES IN SCHEMA sales, catalog, crm, finance, ops, hr TO datalens;
 SQL
 
-echo "Seeded ${DB_NAME}. Connect with Host=127.0.0.1;Port=5432;Database=${DB_NAME};Username=${DB_USER};Password=${DB_PASSWORD}"
+sudo -u postgres psql -d "$DB_NAME" -v ON_ERROR_STOP=1 <<SQL
+GRANT CONNECT ON DATABASE ${DB_IDENT} TO ${USER_IDENT};
+GRANT USAGE ON SCHEMA sales, catalog, crm, finance, ops, hr TO ${USER_IDENT};
+GRANT SELECT ON ALL TABLES IN SCHEMA sales, catalog, crm, finance, ops, hr TO ${USER_IDENT};
+SQL
+
+echo "Seeded ${DB_NAME} for role ${DB_USER}."
 chmod +x scripts/seed-large-postgres.sh 2>/dev/null || true

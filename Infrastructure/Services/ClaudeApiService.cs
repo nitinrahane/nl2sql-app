@@ -235,7 +235,7 @@ OUTPUT FORMAT — return ONLY this JSON, no other text:
     private static string ReadText(JsonElement responseData)
     {
         if (!responseData.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array)
-            throw new HttpRequestException("Anthropic API response did not include message content.");
+            throw new InvalidOperationException("Anthropic API response did not include message content.");
 
         var parts = new List<string>();
         foreach (var block in content.EnumerateArray())
@@ -247,7 +247,7 @@ OUTPUT FORMAT — return ONLY this JSON, no other text:
         }
 
         if (parts.Count == 0)
-            throw new HttpRequestException("Anthropic API response did not include text.");
+            throw new InvalidOperationException("Anthropic API response did not include text.");
 
         return string.Join("\n", parts);
     }

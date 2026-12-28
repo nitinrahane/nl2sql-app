@@ -48,6 +48,9 @@ public class QueryController : ControllerBase
         if (config == null)
             return NotFound(new { error = "Database configuration not found" });
 
+        if (!await _budgetService.HasCapacityAsync(userId))
+            return StatusCode(429, new { error = "Daily token budget is exhausted.", errorCode = "budget_exhausted" });
+
         var loaded = await _schemaContext.GetOrDiscoverAsync(userId, config);
         if (loaded.Conflict || loaded.Schema == null)
             return Conflict(new { error = "Schema context changed. Retry the request.", errorCode = "schema_changed" });

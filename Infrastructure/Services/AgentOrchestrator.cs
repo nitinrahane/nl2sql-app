@@ -409,8 +409,7 @@ public class AgentOrchestrator : IAgentService
         }
 
         ctx.SafetyChecks.Add("read_only_select");
-        sql = SqlLimitEnforcer.Apply(sql, config.Type);
-        ctx.LastSql = sql;
+        ctx.LastSql = SqlLimitEnforcer.Apply(sql, config.Type);
 
         try
         {

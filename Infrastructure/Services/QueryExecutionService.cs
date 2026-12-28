@@ -20,7 +20,7 @@ public class QueryExecutionService : IQueryExecutionService
 
     public async Task<QueryResult> ExecuteQueryAsync(string query, DatabaseConfig config)
     {
-        var limitedSql = SqlLimitEnforcer.Apply(query, config.Type, SqlLimitEnforcer.MaxRows + 1);
+        var limitedSql = SqlLimitEnforcer.ApplyForExecution(query, config.Type);
         using var connection = _connectionFactory.CreateConnection(config.Type, config.ConnectionString);
         if (connection is not System.Data.Common.DbConnection dbConnection)
         {
@@ -64,7 +64,7 @@ public class QueryExecutionService : IQueryExecutionService
     private static Dictionary<string, object?> CapRow(dynamic row)
     {
         var source = (IDictionary<string, object>)row;
-        var capped = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var capped = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (var pair in source)
             capped[pair.Key] = CapValue(pair.Value);
         return capped;

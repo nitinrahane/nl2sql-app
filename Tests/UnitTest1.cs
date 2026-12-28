@@ -100,9 +100,25 @@ public class LargeDatabaseReadinessTests
     [InlineData(DatabaseType.SqlServer, "SELECT id FROM orders", "SELECT TOP 500 id FROM orders")]
     [InlineData(DatabaseType.SqlServer, "SELECT DISTINCT city FROM customers", "SELECT DISTINCT TOP 500 city FROM customers")]
     [InlineData(DatabaseType.SqlServer, "SELECT TOP 5000 id FROM orders", "SELECT TOP 500 id FROM orders")]
+    [InlineData(DatabaseType.PostgreSql, "SELECT id FROM sales.orders FETCH FIRST 20 ROWS ONLY", "SELECT id FROM sales.orders FETCH FIRST 20 ROWS ONLY")]
+    [InlineData(DatabaseType.PostgreSql, "SELECT id FROM sales.orders LIMIT (20)", "SELECT id FROM sales.orders LIMIT (20)")]
+    [InlineData(DatabaseType.MySql, "SELECT id FROM orders LIMIT 10, 5000", "SELECT id FROM orders LIMIT 10, 500")]
+    [InlineData(DatabaseType.SqlServer, "SELECT id FROM orders ORDER BY id OFFSET 10 ROWS", "SELECT id FROM orders ORDER BY id OFFSET 10 ROWS FETCH NEXT 500 ROWS ONLY")]
+    [InlineData(DatabaseType.SqlServer, "SELECT id FROM orders UNION SELECT id FROM archived", "SELECT TOP 500 * FROM (SELECT id FROM orders UNION SELECT id FROM archived) AS datalens_row_cap")]
     public void RowLimit_IsApplied(DatabaseType type, string sql, string expected)
     {
         Assert.Equal(expected, SqlLimitEnforcer.Apply(sql, type));
+    }
+
+    [Fact]
+    public void ExecutionLimit_ProbesOneExtraRowWhenTheQueryHasNoLimit()
+    {
+        Assert.Equal(
+            "SELECT id FROM sales.order_items LIMIT 501",
+            SqlLimitEnforcer.ApplyForExecution("SELECT id FROM sales.order_items", DatabaseType.PostgreSql));
+        Assert.Equal(
+            "SELECT id FROM sales.orders LIMIT 20",
+            SqlLimitEnforcer.ApplyForExecution("SELECT id FROM sales.orders LIMIT 20", DatabaseType.PostgreSql));
     }
 
     private static SchemaInfo LargeSchema()

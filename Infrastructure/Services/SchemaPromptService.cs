@@ -76,8 +76,6 @@ public class SchemaPromptService
 
         var selected = scored.Take(MaxDetailedTables).ToList();
         AddForeignKeyNeighbors(schema, selected);
-        if (selected.Count > MaxDetailedTables)
-            selected = selected.Take(MaxDetailedTables).ToList();
         return selected;
     }
 
@@ -85,7 +83,7 @@ public class SchemaPromptService
     {
         var related = schema.Tables
             .Where(table => table.ForeignKeys.Count > 0 || schema.Tables.Any(other =>
-                other.ForeignKeys.Any(fk => RefersTo(fk.ReferencedTable, table))))
+                other.ForeignKeys.Any(fk => ResolveReferencedTables(schema, fk).Any(parent => TableKey(parent) == TableKey(table)))))
             .Take(MaxDetailedTables)
             .ToList();
 
@@ -94,14 +92,16 @@ public class SchemaPromptService
 
     private static void AddForeignKeyNeighbors(SchemaInfo schema, List<TableInfo> selected)
     {
-        var names = new HashSet<string>(selected.Select(TableKey), StringComparer.OrdinalIgnoreCase);
+        var names = new HashSet<string>(selected.Select(TableKey), StringComparer.Ordinal);
         foreach (var table in selected.ToList())
         {
             foreach (var fk in table.ForeignKeys)
             {
-                var match = schema.Tables.FirstOrDefault(candidate => RefersTo(fk.ReferencedTable, candidate));
-                if (match != null && names.Add(TableKey(match)))
-                    selected.Add(match);
+                foreach (var match in ResolveReferencedTables(schema, fk))
+                {
+                    if (names.Add(TableKey(match)))
+                        selected.Add(match);
+                }
             }
         }
 
@@ -109,7 +109,7 @@ public class SchemaPromptService
         {
             if (names.Contains(TableKey(table)))
                 continue;
-            if (table.ForeignKeys.Any(fk => selected.Any(chosen => RefersTo(fk.ReferencedTable, chosen))))
+            if (table.ForeignKeys.Any(fk => ResolveReferencedTables(schema, fk).Any(parent => selected.Any(chosen => TableKey(chosen) == TableKey(parent)))))
             {
                 if (names.Add(TableKey(table)))
                     selected.Add(table);
@@ -126,7 +126,7 @@ public class SchemaPromptService
         foreach (var keyword in keywords)
         {
             if (table.Name.Equals(keyword, StringComparison.OrdinalIgnoreCase) || tableParts.Contains(keyword))
-                score += 12;
+                score += 40;
             else if (keyword.Length >= 4 && table.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase))
                 score += 8;
 
@@ -184,20 +184,39 @@ public class SchemaPromptService
             : $"Detailed columns are included for {detailed.Count} related tables. The full catalog is listed by name.");
         sb.AppendLine("Use only tables and columns listed here. Other tables exist; their names are indexed below.");
         sb.AppendLine(new string('=', 50));
-        sb.Append(FormatDetailed(schema, detailed, scoped: true));
+        var detailBudget = FullSchemaCharBudget;
+        var included = new List<TableInfo>();
+        foreach (var table in detailed)
+        {
+            var next = FormatDetailed(schema, included.Append(table), scoped: true);
+            if (included.Count > 0 && next.Length > detailBudget)
+                break;
+            included.Add(table);
+        }
 
-        var detailedKeys = new HashSet<string>(detailed.Select(TableKey), StringComparer.OrdinalIgnoreCase);
+        sb.Append(FormatDetailed(schema, included, scoped: true));
+        if (included.Count < detailed.Count)
+            sb.AppendLine($"\n({detailed.Count - included.Count} additional matched tables omitted to keep the prompt small.)");
+
+        var detailedKeys = new HashSet<string>(included.Select(TableKey), StringComparer.Ordinal);
         var remaining = schema.Tables.Where(table => !detailedKeys.Contains(TableKey(table))).ToList();
         if (remaining.Count > 0)
         {
             sb.AppendLine();
             sb.AppendLine("OTHER TABLES:");
-            foreach (var group in remaining.GroupBy(table => table.Schema).OrderBy(group => group.Key))
+            var omitted = 0;
+            foreach (var group in remaining.GroupBy(table => table.Schema).OrderBy(group => group.Key, StringComparer.Ordinal))
             {
-                sb.Append(group.Key);
-                sb.Append(": ");
-                sb.AppendLine(string.Join(", ", group.Select(table => table.Name)));
+                var line = group.Key + ": " + string.Join(", ", group.Select(table => table.Name));
+                if (sb.Length + line.Length > FullSchemaCharBudget * 2)
+                {
+                    omitted += group.Count();
+                    continue;
+                }
+                sb.AppendLine(line);
             }
+            if (omitted > 0)
+                sb.AppendLine($"({omitted} table names omitted.)");
         }
 
         return sb.ToString();
@@ -234,14 +253,31 @@ public class SchemaPromptService
         return sb.ToString();
     }
 
-    private static bool RefersTo(string referencedTable, TableInfo table)
+    private static List<TableInfo> ResolveReferencedTables(SchemaInfo schema, ForeignKeyInfo fk)
     {
-        if (referencedTable.Equals(table.Name, StringComparison.OrdinalIgnoreCase))
-            return true;
-        return referencedTable.Equals($"{table.Schema}.{table.Name}", StringComparison.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(fk.ReferencedSchema))
+        {
+            return schema.Tables
+                .Where(table => table.Schema.Equals(fk.ReferencedSchema, StringComparison.OrdinalIgnoreCase)
+                    && table.Name.Equals(fk.ReferencedTable, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        var qualified = fk.ReferencedTable.Split('.', 2);
+        if (qualified.Length == 2)
+        {
+            return schema.Tables
+                .Where(table => table.Schema.Equals(qualified[0], StringComparison.OrdinalIgnoreCase)
+                    && table.Name.Equals(qualified[1], StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        return schema.Tables
+            .Where(table => table.Name.Equals(fk.ReferencedTable, StringComparison.OrdinalIgnoreCase))
+            .ToList();
     }
 
-    private static string TableKey(TableInfo table) => $"{table.Schema}.{table.Name}";
+    private static string TableKey(TableInfo table) => $"{table.Schema}\u001f{table.Name}";
 
     private static HashSet<string> SplitIdentifier(string name)
     {
