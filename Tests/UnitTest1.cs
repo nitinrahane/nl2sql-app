@@ -45,6 +45,172 @@ public class SqlValidationServiceTests
     }
 }
 
+public class LargeDatabaseReadinessTests
+{
+    [Fact]
+    public void SmallSchema_IsSentInFull()
+    {
+        var schema = new SchemaInfo
+        {
+            Tables =
+            {
+                Table("public", "customers", ["id", "name"], [])
+            }
+        };
+
+        var prompt = new SchemaPromptService().FormatForQuestion(schema, "How many customers are there?");
+
+        Assert.Contains("TABLE: public.customers", prompt);
+        Assert.DoesNotContain("OTHER TABLES:", prompt);
+    }
+
+    [Fact]
+    public void LargeSchema_SendsQuestionTablesAndHidesArchiveColumns()
+    {
+        var schema = LargeSchema();
+        var prompt = new SchemaPromptService().FormatForQuestion(
+            schema,
+            "Which customer segment generated the most completed-order revenue?");
+
+        Assert.True(prompt.Length < SchemaPromptService.FullSchemaCharBudget * 2, $"prompt was {prompt.Length} chars");
+        Assert.Contains("TABLE: crm.customers", prompt);
+        Assert.Contains("TABLE: sales.orders", prompt);
+        Assert.Contains("segment", prompt);
+        Assert.Contains("total_amount", prompt);
+        Assert.Contains("OTHER TABLES:", prompt);
+        Assert.DoesNotContain("TABLE: sales.archive_001", prompt);
+        Assert.DoesNotContain("metric_18", prompt);
+    }
+
+    [Fact]
+    public void LargeSchemaOverview_StaysWithinPromptBudget()
+    {
+        var overview = new SchemaPromptService().FormatOverview(LargeSchema());
+        Assert.True(overview.Length < 20000, $"overview was {overview.Length} chars");
+        Assert.Contains("crm.customers", overview);
+        Assert.Contains("archive_040", overview);
+    }
+
+    [Theory]
+    [InlineData(DatabaseType.PostgreSql, "SELECT * FROM sales.order_items", "SELECT * FROM sales.order_items LIMIT 500")]
+    [InlineData(DatabaseType.PostgreSql, "SELECT * FROM sales.orders LIMIT 20", "SELECT * FROM sales.orders LIMIT 20")]
+    [InlineData(DatabaseType.PostgreSql, "SELECT * FROM sales.orders LIMIT 5000", "SELECT * FROM sales.orders LIMIT 500")]
+    [InlineData(DatabaseType.PostgreSql, "SELECT * FROM (SELECT id FROM sales.orders LIMIT 20) s", "SELECT * FROM (SELECT id FROM sales.orders LIMIT 20) s LIMIT 500")]
+    [InlineData(DatabaseType.MySql, "SELECT id FROM orders;", "SELECT id FROM orders LIMIT 500")]
+    [InlineData(DatabaseType.SqlServer, "SELECT id FROM orders", "SELECT TOP 500 id FROM orders")]
+    [InlineData(DatabaseType.SqlServer, "SELECT DISTINCT city FROM customers", "SELECT DISTINCT TOP 500 city FROM customers")]
+    [InlineData(DatabaseType.SqlServer, "SELECT TOP 5000 id FROM orders", "SELECT TOP 500 id FROM orders")]
+    [InlineData(DatabaseType.PostgreSql, "SELECT id FROM sales.orders FETCH FIRST 20 ROWS ONLY", "SELECT id FROM sales.orders FETCH FIRST 20 ROWS ONLY")]
+    [InlineData(DatabaseType.PostgreSql, "SELECT id FROM sales.orders LIMIT (20)", "SELECT id FROM sales.orders LIMIT (20)")]
+    [InlineData(DatabaseType.MySql, "SELECT id FROM orders LIMIT 10, 5000", "SELECT id FROM orders LIMIT 10, 500")]
+    [InlineData(DatabaseType.SqlServer, "SELECT id FROM orders ORDER BY id OFFSET 10 ROWS", "SELECT id FROM orders ORDER BY id OFFSET 10 ROWS FETCH NEXT 500 ROWS ONLY")]
+    [InlineData(DatabaseType.SqlServer, "SELECT id FROM orders UNION SELECT id FROM archived", "SELECT TOP 500 * FROM (SELECT id FROM orders UNION SELECT id FROM archived) AS datalens_row_cap")]
+    [InlineData(DatabaseType.MySql, "SELECT id FROM orders LIMIT 1000, 20", "SELECT id FROM orders LIMIT 1000, 20")]
+    [InlineData(DatabaseType.SqlServer, "SELECT TOP (1000 / 100) id FROM orders", "SELECT TOP (1000 / 100) id FROM orders")]
+    [InlineData(DatabaseType.PostgreSql, "SELECT $$LIMIT 1000$$ AS m FROM sales.order_items", "SELECT $$LIMIT 1000$$ AS m FROM sales.order_items LIMIT 500")]
+    [InlineData(DatabaseType.MySql, "SELECT 'a\\' LIMIT 1000 ' AS m FROM sales.order_items", "SELECT 'a\\' LIMIT 1000 ' AS m FROM sales.order_items LIMIT 500")]
+    public void RowLimit_IsApplied(DatabaseType type, string sql, string expected)
+    {
+        Assert.Equal(expected, SqlLimitEnforcer.Apply(sql, type));
+    }
+
+    [Fact]
+    public void NamedTable_OutranksArchiveTablesWithMatchingColumns()
+    {
+        var schema = new SchemaInfo();
+        schema.Tables.Add(Table("public", "orders", ["id", "total"], []));
+        for (var i = 1; i <= 16; i++)
+            schema.Tables.Add(Table("public", $"orders_archive_{i:00}", ["id", "order_ref_a", "order_ref_b"], []));
+        schema.Tables.Add(Table("public", "customers", ["id", "name"], []));
+        while (schema.Tables.Count < 40)
+            schema.Tables.Add(Table("public", $"filler_{schema.Tables.Count:00}", Enumerable.Range(1, 30).Select(n => $"wide_column_{n}").ToList(), []));
+        schema.TotalTableCount = schema.Tables.Count;
+
+        var prompt = new SchemaPromptService().FormatForQuestion(schema, "show me the orders");
+
+        Assert.Contains("TABLE: public.orders\n", prompt);
+        Assert.Contains("    - total", prompt);
+    }
+
+    [Fact]
+    public void ForeignKeyParent_StaysDetailedWhenManyTablesMatch()
+    {
+        var schema = new SchemaInfo();
+        schema.Tables.Add(Table("sales", "customers", ["id", "segment"], []));
+        for (var i = 1; i <= 16; i++)
+        {
+            schema.Tables.Add(Table(
+                "sales",
+                $"order_fact_{i:00}",
+                ["id", "customer_id", "amount"],
+                [("customer_id", "customers", "id")]));
+        }
+        schema.Tables.Add(Table("sales", "notes", ["id", "body"], []));
+        while (schema.Tables.Count < 30)
+            schema.Tables.Add(Table("sales", $"filler_{schema.Tables.Count:00}", ["id", "note"], []));
+        schema.TotalTableCount = schema.Tables.Count;
+
+        var prompt = new SchemaPromptService().FormatForQuestion(schema, "order amount by customer");
+
+        Assert.Contains("TABLE: sales.customers", prompt);
+        Assert.Contains("segment", prompt);
+    }
+
+    [Fact]
+    public void ExecutionLimit_ProbesOneExtraRowWhenTheQueryHasNoLimit()
+    {
+        Assert.Equal(
+            "SELECT id FROM sales.order_items LIMIT 501",
+            SqlLimitEnforcer.ApplyForExecution("SELECT id FROM sales.order_items", DatabaseType.PostgreSql));
+        Assert.Equal(
+            "SELECT id FROM sales.orders LIMIT 20",
+            SqlLimitEnforcer.ApplyForExecution("SELECT id FROM sales.orders LIMIT 20", DatabaseType.PostgreSql));
+    }
+
+    private static SchemaInfo LargeSchema()
+    {
+        var schema = new SchemaInfo();
+        schema.Tables.Add(Table("crm", "customers", ["id", "name", "city", "segment", "signup_date"], []));
+        schema.Tables.Add(Table("sales", "orders", ["id", "customer_id", "order_date", "status", "total_amount"],
+            [("customer_id", "customers", "id")]));
+        schema.Tables.Add(Table("sales", "order_items", ["id", "order_id", "product_id", "quantity", "line_amount"],
+            [("order_id", "orders", "id"), ("product_id", "products", "id")]));
+        schema.Tables.Add(Table("catalog", "products", ["id", "name", "category", "unit_price"], []));
+
+        var archiveColumns = new List<string> { "id" };
+        for (var i = 1; i <= 18; i++)
+        {
+            archiveColumns.Add($"metric_{i}");
+            archiveColumns.Add($"label_{i}");
+        }
+
+        foreach (var schemaName in new[] { "sales", "catalog", "crm", "finance", "ops", "hr" })
+        {
+            for (var i = 1; i <= 40; i++)
+                schema.Tables.Add(Table(schemaName, $"archive_{i:000}", archiveColumns, []));
+        }
+
+        schema.TotalTableCount = schema.Tables.Count;
+        return schema;
+    }
+
+    private static TableInfo Table(string schema, string name, IEnumerable<string> columns, IEnumerable<(string Column, string Table, string Referenced)> foreignKeys)
+    {
+        return new TableInfo
+        {
+            Schema = schema,
+            Name = name,
+            Columns = columns.Select(column => new ColumnInfo { Name = column, DataType = "text" }).ToList(),
+            ForeignKeys = foreignKeys.Select(fk => new ForeignKeyInfo
+            {
+                Column = fk.Column,
+                ReferencedTable = fk.Table,
+                ReferencedColumn = fk.Referenced
+            }).ToList()
+        };
+    }
+}
+
 public class EncryptionServiceTests
 {
     [Fact]

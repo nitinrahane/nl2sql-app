@@ -33,6 +33,7 @@ public class SchemaService : ISchemaService
         public string SchemaName { get; set; } = string.Empty;
         public string ColumnName { get; set; } = string.Empty;
         public string ReferencedTable { get; set; } = string.Empty;
+        public string ReferencedSchema { get; set; } = string.Empty;
         public string ReferencedColumn { get; set; } = string.Empty;
         public string ConstraintName { get; set; } = string.Empty;
     }
@@ -41,6 +42,7 @@ public class SchemaService : ISchemaService
     private readonly IMemoryCache _cache;
     private readonly ILogger<SchemaService> _logger;
     private static readonly TimeSpan CacheDuration = TimeSpan.FromHours(1);
+    private const int CatalogTimeoutSeconds = 120;
 
     public SchemaService(IDatabaseConnectionFactory connectionFactory, IMemoryCache cache, ILogger<SchemaService> logger)
     {
@@ -51,7 +53,7 @@ public class SchemaService : ISchemaService
 
     public async Task<SchemaInfo> GetSchemaInfoAsync(DatabaseConfig config, bool refresh = false)
     {
-        string cacheKey = $"schema_{config.UserId}_{config.Id}";
+        string cacheKey = CacheKey(config);
 
         if (!refresh && _cache.TryGetValue(cacheKey, out SchemaInfo? cachedSchema) && cachedSchema != null)
         {
@@ -62,14 +64,14 @@ public class SchemaService : ISchemaService
         
         var schemaInfo = new SchemaInfo();
 
-        var tables = (await connection.QueryAsync<TableInfo>(GetTableQuery(config.Type))).ToList();
-        var columns = (await connection.QueryAsync<RawColumnInfo>(GetColumnQuery(config.Type))).ToList();
+        var tables = (await connection.QueryAsync<TableInfo>(GetTableQuery(config.Type), commandTimeout: CatalogTimeoutSeconds)).ToList();
+        var columns = (await connection.QueryAsync<RawColumnInfo>(GetColumnQuery(config.Type), commandTimeout: CatalogTimeoutSeconds)).ToList();
         
         List<RawPrimaryKeyInfo> primaryKeys;
         List<RawForeignKeyInfo> foreignKeys;
         try
         {
-            primaryKeys = (await connection.QueryAsync<RawPrimaryKeyInfo>(GetPrimaryKeyQuery(config.Type))).ToList();
+            primaryKeys = (await connection.QueryAsync<RawPrimaryKeyInfo>(GetPrimaryKeyQuery(config.Type), commandTimeout: CatalogTimeoutSeconds)).ToList();
         }
         catch (Exception ex)
         {
@@ -79,7 +81,7 @@ public class SchemaService : ISchemaService
 
         try
         {
-            foreignKeys = (await connection.QueryAsync<RawForeignKeyInfo>(GetForeignKeyQuery(config.Type))).ToList();
+            foreignKeys = (await connection.QueryAsync<RawForeignKeyInfo>(GetForeignKeyQuery(config.Type), commandTimeout: CatalogTimeoutSeconds)).ToList();
         }
         catch (Exception ex)
         {
@@ -111,6 +113,7 @@ public class SchemaService : ISchemaService
                 {
                     Column = fk.ColumnName,
                     ReferencedTable = fk.ReferencedTable,
+                    ReferencedSchema = string.IsNullOrWhiteSpace(fk.ReferencedSchema) ? null : fk.ReferencedSchema,
                     ReferencedColumn = fk.ReferencedColumn,
                     ConstraintName = fk.ConstraintName
                 })
@@ -123,12 +126,25 @@ public class SchemaService : ISchemaService
 
         schemaInfo.TotalTableCount = schemaInfo.Tables.Count;
         _cache.Set(cacheKey, schemaInfo, CacheDuration);
+        _cache.Set(PointerKey(config.UserId, config.Id), cacheKey, CacheDuration);
         return schemaInfo;
     }
 
     public void Invalidate(string userId, int configId)
     {
+        if (_cache.TryGetValue(PointerKey(userId, configId), out string? cacheKey) && cacheKey != null)
+            _cache.Remove(cacheKey);
+        _cache.Remove(PointerKey(userId, configId));
         _cache.Remove($"schema_{userId}_{configId}");
+    }
+
+    private static string PointerKey(string userId, int configId) => $"schema-key_{userId}_{configId}";
+
+    private static string CacheKey(DatabaseConfig config)
+    {
+        var identity = $"{config.Type}|{config.ConnectionString}";
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)));
+        return $"schema_{config.UserId}_{config.Id}_{hash}";
     }
 
     private string GetTableQuery(DatabaseType type)
@@ -223,31 +239,38 @@ public class SchemaService : ISchemaService
         return type switch
         {
             DatabaseType.SqlServer =>
-                @"SELECT kcu.TABLE_NAME as TableName, kcu.TABLE_SCHEMA as SchemaName,
-                         kcu.COLUMN_NAME as ColumnName, ccu.TABLE_NAME as ReferencedTable,
-                         ccu.COLUMN_NAME as ReferencedColumn, tc.CONSTRAINT_NAME as ConstraintName
-                  FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-                  JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu 
-                    ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
-                  JOIN INFORMATION_SCHEMA.CONSTRAINT_COLUMN_USAGE ccu 
-                    ON tc.CONSTRAINT_NAME = ccu.CONSTRAINT_NAME AND tc.TABLE_SCHEMA = ccu.TABLE_SCHEMA
-                  WHERE tc.CONSTRAINT_TYPE = 'FOREIGN KEY'",
+                @"SELECT OBJECT_NAME(fk.parent_object_id) as TableName,
+                         OBJECT_SCHEMA_NAME(fk.parent_object_id) as SchemaName,
+                         pc.name as ColumnName,
+                         OBJECT_NAME(fk.referenced_object_id) as ReferencedTable,
+                         OBJECT_SCHEMA_NAME(fk.referenced_object_id) as ReferencedSchema,
+                         rc.name as ReferencedColumn,
+                         fk.name as ConstraintName
+                  FROM sys.foreign_keys fk
+                  JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+                  JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
+                  JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id",
 
             DatabaseType.PostgreSql =>
-                @"SELECT kcu.table_name as TableName, kcu.table_schema as SchemaName,
-                         kcu.column_name as ColumnName, ccu.table_name as ReferencedTable,
-                         ccu.column_name as ReferencedColumn, tc.constraint_name as ConstraintName
-                  FROM information_schema.table_constraints tc
-                  JOIN information_schema.key_column_usage kcu 
-                    ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-                  JOIN information_schema.constraint_column_usage ccu 
-                    ON tc.constraint_name = ccu.constraint_name AND tc.table_schema = ccu.table_schema
-                  WHERE tc.constraint_type = 'FOREIGN KEY'
-                    AND kcu.table_schema NOT IN ('information_schema', 'pg_catalog')",
+                @"SELECT src.relname as TableName, nsp.nspname as SchemaName,
+                         att.attname as ColumnName, tgt.relname as ReferencedTable,
+                         tnsp.nspname as ReferencedSchema, tatt.attname as ReferencedColumn,
+                         con.conname as ConstraintName
+                  FROM pg_constraint con
+                  JOIN pg_class src ON src.oid = con.conrelid
+                  JOIN pg_namespace nsp ON nsp.oid = src.relnamespace
+                  JOIN pg_class tgt ON tgt.oid = con.confrelid
+                  JOIN pg_namespace tnsp ON tnsp.oid = tgt.relnamespace
+                  JOIN unnest(con.conkey, con.confkey) AS cols(attnum, refattnum) ON true
+                  JOIN pg_attribute att ON att.attrelid = src.oid AND att.attnum = cols.attnum
+                  JOIN pg_attribute tatt ON tatt.attrelid = tgt.oid AND tatt.attnum = cols.refattnum
+                  WHERE con.contype = 'f'
+                    AND nsp.nspname NOT IN ('information_schema', 'pg_catalog')",
 
             DatabaseType.MySql =>
                 @"SELECT kcu.TABLE_NAME as TableName, kcu.TABLE_SCHEMA as SchemaName,
                          kcu.COLUMN_NAME as ColumnName, kcu.REFERENCED_TABLE_NAME as ReferencedTable,
+                         kcu.REFERENCED_TABLE_SCHEMA as ReferencedSchema,
                          kcu.REFERENCED_COLUMN_NAME as ReferencedColumn, kcu.CONSTRAINT_NAME as ConstraintName
                   FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
                   WHERE kcu.REFERENCED_TABLE_NAME IS NOT NULL AND kcu.TABLE_SCHEMA = DATABASE()",

@@ -28,6 +28,7 @@ public class ForeignKeyInfo
 {
     public string Column { get; set; } = string.Empty;
     public string ReferencedTable { get; set; } = string.Empty;
+    public string? ReferencedSchema { get; set; }
     public string ReferencedColumn { get; set; } = string.Empty;
     public string? ConstraintName { get; set; }
 }

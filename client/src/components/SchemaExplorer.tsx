@@ -13,10 +13,9 @@ export function SchemaExplorer({ configId, onClose }: SchemaExplorerProps) {
     const [search, setSearch] = useState('');
     const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
 
-    const { data: schema, isLoading, error } = useQuery({
+    const { data: schema, isLoading, error, refetch } = useQuery({
         queryKey: ['schema', configId],
         queryFn: () => api.getSchema(configId),
-        staleTime: Infinity,
     });
 
     const toggleTable = (tableName: string) => {
@@ -69,7 +68,8 @@ export function SchemaExplorer({ configId, onClose }: SchemaExplorerProps) {
                 )}
                 {error && (
                     <div className="p-4 text-xs text-red-600">
-                        Failed to load schema. Make sure the database connection is active.
+                        <p>Failed to load schema.</p>
+                        <button onClick={() => refetch()} className="mt-2 underline">Retry</button>
                     </div>
                 )}
                 {schema && (

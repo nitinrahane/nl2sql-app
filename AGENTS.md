@@ -47,4 +47,5 @@ Each database keeps its discovered schema until that connection is deleted, or u
 - Agent calls take 15-30 seconds. Frontend timeout is 120s.
 - Global rate limit is 120 req/min/IP. `/api/Health` is excluded and anonymous.
 - Demo DB: `Host=127.0.0.1;Port=5432;Database=datalens_demo;Username=datalens;Password=datalens`.
+- Large local fixture: `scripts/seed-large-postgres.sh` builds `datalens_large` (244 tables, millions of order rows). Agent prompts include full schema only when it is small; larger catalogs send question-relevant tables plus a table-name index. Queries are capped at 500 rows with LIMIT/TOP.
 - `scripts/run-local-demo.sh` can run without Clerk in Development and then registers the demo Postgres connection.

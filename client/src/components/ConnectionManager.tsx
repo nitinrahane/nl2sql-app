@@ -31,6 +31,7 @@ export function ConnectionManager() {
         mutationFn: api.deleteConfig,
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['configs'] });
+            queryClient.invalidateQueries({ queryKey: ['schema'] });
         },
     });
 
