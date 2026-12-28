@@ -71,6 +71,12 @@ public class QueryController : ControllerBase
             await _budgetService.SettleAsync(userId, reservation.ReservedTokens, result.InputTokens, result.OutputTokens);
             return Ok(result.Suggestions);
         }
+        catch (AnthropicResponseException ex)
+        {
+            await _budgetService.SettleAsync(userId, reservation.ReservedTokens, ex.InputTokens, ex.OutputTokens);
+            _logger.LogError(ex, "Error generating suggestions");
+            return StatusCode(500, new { error = "Failed to generate suggestions.", errorCode = "suggest_failed" });
+        }
         catch (Exception ex)
         {
             await _budgetService.SettleAsync(userId, reservation.ReservedTokens, 0, 0);

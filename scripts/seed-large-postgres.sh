@@ -39,6 +39,11 @@ SELECT 'CREATE DATABASE ${DB_IDENT} OWNER ${USER_IDENT}'
 WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = ${DB_LITERAL})\gexec
 SQL
 
+if ! PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U "$DB_USER" -d "$DB_NAME" -c 'SELECT 1' >/dev/null 2>&1; then
+  echo "Role ${DB_USER} did not accept the configured password. The existing role password was left unchanged."
+  exit 1
+fi
+
 sudo -u postgres psql -d "$DB_NAME" -v ON_ERROR_STOP=1 <<'SQL'
 DROP SCHEMA IF EXISTS sales CASCADE;
 DROP SCHEMA IF EXISTS catalog CASCADE;

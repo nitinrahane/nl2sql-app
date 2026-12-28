@@ -63,9 +63,10 @@ public class SchemaPromptService
     {
         var keywords = ExpandKeywords(question);
         var scored = schema.Tables
-            .Select(table => (table, score: Score(table, keywords)))
+            .Select(table => (table, score: Score(table, keywords), named: NamesWholeTable(table, keywords)))
             .Where(item => item.score > 0)
-            .OrderByDescending(item => item.score)
+            .OrderByDescending(item => item.named)
+            .ThenByDescending(item => item.score)
             .ThenBy(item => item.table.Schema)
             .ThenBy(item => item.table.Name)
             .Select(item => item.table)
@@ -74,8 +75,50 @@ public class SchemaPromptService
         if (scored.Count == 0)
             return SelectOverviewTables(schema);
 
-        var selected = scored.Take(MaxDetailedTables).ToList();
-        AddForeignKeyNeighbors(schema, selected);
+        return SelectWithNeighbors(schema, scored);
+    }
+
+    private static bool NamesWholeTable(TableInfo table, IReadOnlyCollection<string> keywords) =>
+        keywords.Any(keyword => table.Name.Equals(keyword, StringComparison.OrdinalIgnoreCase));
+
+    private static List<TableInfo> SelectWithNeighbors(SchemaInfo schema, List<TableInfo> scored)
+    {
+        var selected = new List<TableInfo>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var table in scored)
+        {
+            if (selected.Count >= MaxDetailedTables)
+                break;
+            if (!names.Add(TableKey(table)))
+                continue;
+
+            selected.Add(table);
+            foreach (var fk in table.ForeignKeys)
+            {
+                foreach (var parent in ResolveReferencedTables(schema, fk))
+                {
+                    if (selected.Count >= MaxDetailedTables)
+                        break;
+                    if (names.Add(TableKey(parent)))
+                        selected.Add(parent);
+                }
+            }
+        }
+
+        foreach (var table in schema.Tables)
+        {
+            if (selected.Count >= MaxDetailedTables)
+                break;
+            if (names.Contains(TableKey(table)))
+                continue;
+            if (table.ForeignKeys.Any(fk => ResolveReferencedTables(schema, fk).Any(parent => names.Contains(TableKey(parent)))))
+            {
+                names.Add(TableKey(table));
+                selected.Add(table);
+            }
+        }
+
         return selected;
     }
 
@@ -88,33 +131,6 @@ public class SchemaPromptService
             .ToList();
 
         return related.Count > 0 ? related : schema.Tables.Take(MaxDetailedTables).ToList();
-    }
-
-    private static void AddForeignKeyNeighbors(SchemaInfo schema, List<TableInfo> selected)
-    {
-        var names = new HashSet<string>(selected.Select(TableKey), StringComparer.Ordinal);
-        foreach (var table in selected.ToList())
-        {
-            foreach (var fk in table.ForeignKeys)
-            {
-                foreach (var match in ResolveReferencedTables(schema, fk))
-                {
-                    if (names.Add(TableKey(match)))
-                        selected.Add(match);
-                }
-            }
-        }
-
-        foreach (var table in schema.Tables)
-        {
-            if (names.Contains(TableKey(table)))
-                continue;
-            if (table.ForeignKeys.Any(fk => ResolveReferencedTables(schema, fk).Any(parent => selected.Any(chosen => TableKey(chosen) == TableKey(parent)))))
-            {
-                if (names.Add(TableKey(table)))
-                    selected.Add(table);
-            }
-        }
     }
 
     private static int Score(TableInfo table, IReadOnlyCollection<string> keywords)
@@ -231,22 +247,31 @@ public class SchemaPromptService
             sb.AppendLine(new string('=', 50));
         }
 
+        const int maxScopedColumns = 80;
         foreach (var table in tables)
         {
             sb.AppendLine($"\nTABLE: {table.Schema}.{table.Name}");
             sb.AppendLine("  COLUMNS:");
-            foreach (var col in table.Columns)
+            var columns = scoped ? table.Columns.Take(maxScopedColumns) : table.Columns;
+            foreach (var col in columns)
             {
                 var pk = col.IsPrimaryKey ? " [PK]" : "";
                 var nullable = col.IsNullable ? "NULL" : "NOT NULL";
                 sb.AppendLine($"    - {col.Name} ({col.DataType}, {nullable}){pk}");
             }
+            if (scoped && table.Columns.Count > maxScopedColumns)
+                sb.AppendLine($"    - ({table.Columns.Count - maxScopedColumns} more columns omitted)");
 
             if (table.ForeignKeys.Count > 0)
             {
                 sb.AppendLine("  FOREIGN KEYS:");
                 foreach (var fk in table.ForeignKeys)
-                    sb.AppendLine($"    - {fk.Column} → {fk.ReferencedTable}.{fk.ReferencedColumn}");
+                {
+                    var target = string.IsNullOrWhiteSpace(fk.ReferencedSchema)
+                        ? fk.ReferencedTable
+                        : $"{fk.ReferencedSchema}.{fk.ReferencedTable}";
+                    sb.AppendLine($"    - {fk.Column} → {target}.{fk.ReferencedColumn}");
+                }
             }
         }
 

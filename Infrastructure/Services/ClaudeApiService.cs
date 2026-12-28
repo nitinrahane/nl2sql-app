@@ -213,10 +213,17 @@ OUTPUT FORMAT — return ONLY this JSON, no other text:
 
                 var responseData = await response.Content.ReadFromJsonAsync<JsonElement>();
                 var usage = ReadUsage(responseData);
-                return new AnthropicTextResponse(
-                    ReadText(responseData),
-                    usage.InputTokens,
-                    usage.OutputTokens);
+                try
+                {
+                    return new AnthropicTextResponse(
+                        ReadText(responseData),
+                        usage.InputTokens,
+                        usage.OutputTokens);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    throw new AnthropicResponseException(ex.Message, usage.InputTokens, usage.OutputTokens);
+                }
             }
             catch (HttpRequestException ex)
             {
@@ -528,4 +535,16 @@ OUTPUT FORMAT — return ONLY this JSON, no other text:
         "show", "give", "get", "what", "which", "how", "who", "where", "when",
         "much", "more", "list", "find", "display", "tell", "about"
     };
+}
+
+public sealed class AnthropicResponseException : InvalidOperationException
+{
+    public AnthropicResponseException(string message, int inputTokens, int outputTokens) : base(message)
+    {
+        InputTokens = inputTokens;
+        OutputTokens = outputTokens;
+    }
+
+    public int InputTokens { get; }
+    public int OutputTokens { get; }
 }

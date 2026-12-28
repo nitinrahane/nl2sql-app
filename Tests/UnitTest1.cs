@@ -105,9 +105,55 @@ public class LargeDatabaseReadinessTests
     [InlineData(DatabaseType.MySql, "SELECT id FROM orders LIMIT 10, 5000", "SELECT id FROM orders LIMIT 10, 500")]
     [InlineData(DatabaseType.SqlServer, "SELECT id FROM orders ORDER BY id OFFSET 10 ROWS", "SELECT id FROM orders ORDER BY id OFFSET 10 ROWS FETCH NEXT 500 ROWS ONLY")]
     [InlineData(DatabaseType.SqlServer, "SELECT id FROM orders UNION SELECT id FROM archived", "SELECT TOP 500 * FROM (SELECT id FROM orders UNION SELECT id FROM archived) AS datalens_row_cap")]
+    [InlineData(DatabaseType.MySql, "SELECT id FROM orders LIMIT 1000, 20", "SELECT id FROM orders LIMIT 1000, 20")]
+    [InlineData(DatabaseType.SqlServer, "SELECT TOP (1000 / 100) id FROM orders", "SELECT TOP (1000 / 100) id FROM orders")]
+    [InlineData(DatabaseType.PostgreSql, "SELECT $$LIMIT 1000$$ AS m FROM sales.order_items", "SELECT $$LIMIT 1000$$ AS m FROM sales.order_items LIMIT 500")]
+    [InlineData(DatabaseType.MySql, "SELECT 'a\\' LIMIT 1000 ' AS m FROM sales.order_items", "SELECT 'a\\' LIMIT 1000 ' AS m FROM sales.order_items LIMIT 500")]
     public void RowLimit_IsApplied(DatabaseType type, string sql, string expected)
     {
         Assert.Equal(expected, SqlLimitEnforcer.Apply(sql, type));
+    }
+
+    [Fact]
+    public void NamedTable_OutranksArchiveTablesWithMatchingColumns()
+    {
+        var schema = new SchemaInfo();
+        schema.Tables.Add(Table("public", "orders", ["id", "total"], []));
+        for (var i = 1; i <= 16; i++)
+            schema.Tables.Add(Table("public", $"orders_archive_{i:00}", ["id", "order_ref_a", "order_ref_b"], []));
+        schema.Tables.Add(Table("public", "customers", ["id", "name"], []));
+        while (schema.Tables.Count < 40)
+            schema.Tables.Add(Table("public", $"filler_{schema.Tables.Count:00}", Enumerable.Range(1, 30).Select(n => $"wide_column_{n}").ToList(), []));
+        schema.TotalTableCount = schema.Tables.Count;
+
+        var prompt = new SchemaPromptService().FormatForQuestion(schema, "show me the orders");
+
+        Assert.Contains("TABLE: public.orders\n", prompt);
+        Assert.Contains("    - total", prompt);
+    }
+
+    [Fact]
+    public void ForeignKeyParent_StaysDetailedWhenManyTablesMatch()
+    {
+        var schema = new SchemaInfo();
+        schema.Tables.Add(Table("sales", "customers", ["id", "segment"], []));
+        for (var i = 1; i <= 16; i++)
+        {
+            schema.Tables.Add(Table(
+                "sales",
+                $"order_fact_{i:00}",
+                ["id", "customer_id", "amount"],
+                [("customer_id", "customers", "id")]));
+        }
+        schema.Tables.Add(Table("sales", "notes", ["id", "body"], []));
+        while (schema.Tables.Count < 30)
+            schema.Tables.Add(Table("sales", $"filler_{schema.Tables.Count:00}", ["id", "note"], []));
+        schema.TotalTableCount = schema.Tables.Count;
+
+        var prompt = new SchemaPromptService().FormatForQuestion(schema, "order amount by customer");
+
+        Assert.Contains("TABLE: sales.customers", prompt);
+        Assert.Contains("segment", prompt);
     }
 
     [Fact]
