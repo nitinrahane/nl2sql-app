@@ -72,7 +72,7 @@ public class ClaudeApiService : IAIService
 
     public async Task<SuggestionResult> GenerateSuggestionsAsync(SchemaInfo schemaInfo, DatabaseType dbType)
     {
-        var schemaContext = FormatSchema(schemaInfo);
+        var schemaContext = new SchemaPromptService().FormatOverview(schemaInfo);
         var systemPrompt = $@"You are a data analyst helping a non-technical user explore their database. Based on the schema below, suggest 5 diverse, practical questions that would reveal useful business insights.
 
 Schema:
@@ -214,7 +214,7 @@ OUTPUT FORMAT — return ONLY this JSON, no other text:
                 var responseData = await response.Content.ReadFromJsonAsync<JsonElement>();
                 var usage = ReadUsage(responseData);
                 return new AnthropicTextResponse(
-                    responseData.GetProperty("content")[0].GetProperty("text").GetString() ?? string.Empty,
+                    ReadText(responseData),
                     usage.InputTokens,
                     usage.OutputTokens);
             }
@@ -230,6 +230,26 @@ OUTPUT FORMAT — return ONLY this JSON, no other text:
         }
 
         throw lastException ?? new HttpRequestException("Failed to call Anthropic API after retries");
+    }
+
+    private static string ReadText(JsonElement responseData)
+    {
+        if (!responseData.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array)
+            throw new HttpRequestException("Anthropic API response did not include message content.");
+
+        var parts = new List<string>();
+        foreach (var block in content.EnumerateArray())
+        {
+            if (!block.TryGetProperty("type", out var type) || type.GetString() != "text")
+                continue;
+            if (block.TryGetProperty("text", out var text))
+                parts.Add(text.GetString() ?? string.Empty);
+        }
+
+        if (parts.Count == 0)
+            throw new HttpRequestException("Anthropic API response did not include text.");
+
+        return string.Join("\n", parts);
     }
 
     private static (int InputTokens, int OutputTokens) ReadUsage(JsonElement responseData)

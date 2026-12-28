@@ -41,6 +41,7 @@ public class SchemaService : ISchemaService
     private readonly IMemoryCache _cache;
     private readonly ILogger<SchemaService> _logger;
     private static readonly TimeSpan CacheDuration = TimeSpan.FromHours(1);
+    private const int CatalogTimeoutSeconds = 120;
 
     public SchemaService(IDatabaseConnectionFactory connectionFactory, IMemoryCache cache, ILogger<SchemaService> logger)
     {
@@ -62,14 +63,14 @@ public class SchemaService : ISchemaService
         
         var schemaInfo = new SchemaInfo();
 
-        var tables = (await connection.QueryAsync<TableInfo>(GetTableQuery(config.Type))).ToList();
-        var columns = (await connection.QueryAsync<RawColumnInfo>(GetColumnQuery(config.Type))).ToList();
+        var tables = (await connection.QueryAsync<TableInfo>(GetTableQuery(config.Type), commandTimeout: CatalogTimeoutSeconds)).ToList();
+        var columns = (await connection.QueryAsync<RawColumnInfo>(GetColumnQuery(config.Type), commandTimeout: CatalogTimeoutSeconds)).ToList();
         
         List<RawPrimaryKeyInfo> primaryKeys;
         List<RawForeignKeyInfo> foreignKeys;
         try
         {
-            primaryKeys = (await connection.QueryAsync<RawPrimaryKeyInfo>(GetPrimaryKeyQuery(config.Type))).ToList();
+            primaryKeys = (await connection.QueryAsync<RawPrimaryKeyInfo>(GetPrimaryKeyQuery(config.Type), commandTimeout: CatalogTimeoutSeconds)).ToList();
         }
         catch (Exception ex)
         {
@@ -79,7 +80,7 @@ public class SchemaService : ISchemaService
 
         try
         {
-            foreignKeys = (await connection.QueryAsync<RawForeignKeyInfo>(GetForeignKeyQuery(config.Type))).ToList();
+            foreignKeys = (await connection.QueryAsync<RawForeignKeyInfo>(GetForeignKeyQuery(config.Type), commandTimeout: CatalogTimeoutSeconds)).ToList();
         }
         catch (Exception ex)
         {

@@ -48,20 +48,22 @@ public class QueryController : ControllerBase
         if (config == null)
             return NotFound(new { error = "Database configuration not found" });
 
+        var loaded = await _schemaContext.GetOrDiscoverAsync(userId, config);
+        if (loaded.Conflict || loaded.Schema == null)
+            return Conflict(new { error = "Schema context changed. Retry the request.", errorCode = "schema_changed" });
+
+        var overview = new SchemaPromptService().FormatOverview(loaded.Schema);
+        var estimatedTokens = Math.Max(2048, overview.Length / 3 + 512);
         var status = await _budgetService.GetStatusAsync(userId);
-        var reservedTokens = Math.Min(status.RemainingToday, 2048);
-        if (reservedTokens < 256)
+        if (status.RemainingToday < estimatedTokens)
             return StatusCode(429, new { error = "Daily token budget is exhausted.", errorCode = "budget_exhausted" });
 
-        var reservation = await _budgetService.TryReserveAsync(userId, reservedTokens);
+        var reservation = await _budgetService.TryReserveAsync(userId, estimatedTokens);
         if (!reservation.Accepted)
             return StatusCode(429, new { error = "Daily token budget is exhausted.", errorCode = "budget_exhausted" });
 
         try
         {
-            var loaded = await _schemaContext.GetOrDiscoverAsync(userId, config);
-            if (loaded.Conflict || loaded.Schema == null)
-                return Conflict(new { error = "Schema context changed. Retry the request.", errorCode = "schema_changed" });
             var result = await _aiService.GenerateSuggestionsAsync(loaded.Schema, config.Type);
             await _budgetService.SettleAsync(userId, reservation.ReservedTokens, result.InputTokens, result.OutputTokens);
             return Ok(result.Suggestions);
