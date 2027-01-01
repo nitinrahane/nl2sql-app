@@ -1,5 +1,8 @@
 # DataLens AI
 
+Case study: https://nitinrahane.com/projects/nl2sql-app
+
+
 Natural-language database explorer. Claude discovers schema, generates read-only SQL, executes it with retries, and returns insights plus charts. Clerk authenticates every user.
 
 ## Features
